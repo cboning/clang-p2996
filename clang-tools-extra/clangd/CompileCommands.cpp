@@ -199,6 +199,16 @@ CommandMangler CommandMangler::forTests() { return CommandMangler(); }
 void CommandMangler::operator()(tooling::CompileCommand &Command,
                                 llvm::StringRef File) const {
   std::vector<std::string> &Cmd = Command.CommandLine;
+
+  // CMake may put C++20 module mappings in a response file. Preserve these
+  // explicitly: the driver option parser may classify them as input arguments
+  // on some toolchain configurations, and the input-stripping pass below
+  // would otherwise remove them from clangd's adjusted command.
+  llvm::SmallVector<std::string, 8> ModuleFileArgs;
+  for (const auto &Arg : Cmd)
+    if (llvm::StringRef(Arg).starts_with("-fmodule-file="))
+      ModuleFileArgs.push_back(Arg);
+
   trace::Span S("AdjustCompileFlags");
   // Most of the modifications below assumes the Cmd starts with a driver name.
   // We might consider injecting a generic driver name like "cc" or "c++", but
@@ -279,6 +289,14 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     // +1 to account for the executable name in Cmd[0] that
     // doesn't exist in ArgList.
     Cmd.erase(Cmd.begin() + Idx + 1);
+
+  // Keep module name -> BMI mappings even if they were mistaken for input
+  // arguments by the option parser. They must remain before the `--`
+  // separator so the driver applies them to the requested source file.
+  for (const auto &Arg : ModuleFileArgs)
+    if (!llvm::is_contained(Cmd, Arg))
+      Cmd.push_back(Arg);
+
   // All the inputs are stripped, append the name for the requested file. Rest
   // of the modifications should respect `--`.
   Cmd.push_back("--");
