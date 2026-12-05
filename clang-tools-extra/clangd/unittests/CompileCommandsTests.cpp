@@ -61,6 +61,18 @@ TEST(CommandMangler, Everything) {
                           "foo.cc"));
 }
 
+TEST(CommandMangler, PreservesModuleFileMappings) {
+  const auto Mangler = CommandMangler::forTests();
+  tooling::CompileCommand Cmd;
+  Cmd.CommandLine = {"clang++", "-fmodule-file=foo=foo.pcm",
+                     "-fmodule-file=bar=bar.pcm", "foo.cppm"};
+  Mangler(Cmd, "foo.cppm");
+  EXPECT_THAT(Cmd.CommandLine,
+              Contains("-fmodule-file=foo=foo.pcm"));
+  EXPECT_THAT(Cmd.CommandLine,
+              Contains("-fmodule-file=bar=bar.pcm"));
+}
+
 TEST(CommandMangler, FilenameMismatch) {
   auto Mangler = CommandMangler::forTests();
   Mangler.ClangPath = testPath("clang");
