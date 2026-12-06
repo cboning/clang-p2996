@@ -212,8 +212,16 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
 #else
   auto Tokenizer = llvm::cl::TokenizeGNUCommandLine;
 #endif
+  unsigned ResponseFileCount = 0;
+  for (const auto &Arg : Cmd)
+    if (llvm::StringRef(Arg).starts_with("@"))
+      ++ResponseFileCount;
+
   auto FS = llvm::vfs::getRealFileSystem();
   tooling::addExpandedResponseFiles(Cmd, Command.Directory, Tokenizer, *FS);
+  if (ResponseFileCount)
+    log("CommandMangler expanded {0} response file(s) for {1}",
+        ResponseFileCount, File);
 
   // The driver option parser may classify module mappings as input arguments
   // on some toolchain configurations, and the input-stripping pass below
@@ -223,13 +231,20 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     llvm::StringRef Arg = Cmd[I];
     if (Arg.starts_with("-fmodule-file=")) {
       ModuleFileArgs.push_back(Cmd[I]);
+      log("CommandMangler received module mapping for {0}: {1}", File, Arg);
     } else if (Arg == "-fmodule-file" && I + 1 < Cmd.size()) {
       // Also preserve the separate-argument spelling, if accepted by the
       // driver version used to produce this compilation database.
       ModuleFileArgs.push_back(Cmd[I]);
       ModuleFileArgs.push_back(Cmd[++I]);
+      log("CommandMangler received separate module mapping for {0}: {1} {2}",
+          File, Arg, ModuleFileArgs.back());
     }
   }
+  if (ModuleFileArgs.empty() && ResponseFileCount)
+    log("CommandMangler found no -fmodule-file mapping after expanding "
+        "response files for {0}",
+        File);
 
   trace::Span S("AdjustCompileFlags");
   // Most of the modifications below assumes the Cmd starts with a driver name.
@@ -326,6 +341,9 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     log("Restored {0} -fmodule-file argument token(s) removed while adjusting "
         "the compile command for {1}",
         RestoredModuleFileArgs, File);
+  for (const auto &Arg : Cmd)
+    if (llvm::StringRef(Arg).starts_with("-fmodule-file"))
+      log("CommandMangler output module argument for {0}: {1}", File, Arg);
 
   // All the inputs are stripped, append the name for the requested file. Rest
   // of the modifications should respect `--`.
