@@ -74,6 +74,20 @@ public:
   getRequiredModules(PathRef File,
                      const ProjectModules::CommandMangler &Mangler);
 
+  std::optional<tooling::CompileCommand>
+  getCompileCommand(PathRef FilePath,
+                    const ProjectModules::CommandMangler &Mangler) const {
+    if (!CDB)
+      return std::nullopt;
+    auto Candidates = CDB->getCompileCommands(FilePath);
+    if (Candidates.empty())
+      return std::nullopt;
+    tooling::CompileCommand Cmd = std::move(Candidates.front());
+    if (Mangler)
+      Mangler(Cmd, FilePath);
+    return Cmd;
+  }
+
 private:
   std::shared_ptr<const clang::tooling::CompilationDatabase> CDB;
   const ThreadsafeFS &TFS;
@@ -204,6 +218,11 @@ public:
       return {};
 
     return *ScanningResult->ModuleName;
+  }
+
+  std::optional<tooling::CompileCommand>
+  getCompileCommand(PathRef File) const override {
+    return Scanner.getCompileCommand(File, Mangler);
   }
 
 private:
