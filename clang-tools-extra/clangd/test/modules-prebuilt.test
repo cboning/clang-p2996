@@ -1,4 +1,5 @@
-# Verify clangd reuses a project-provided explicit module-name -> BMI mapping.
+# Verify clangd reuses project-provided explicit module-name -> BMI mappings,
+# both directly on the command line and inside a CMake-style response file.
 #
 # RUN: rm -rf %t
 # RUN: mkdir -p %t
@@ -6,11 +7,15 @@
 # RUN: sed -e "s|DIR|%/t|g" %t/compile_commands.json.tmpl > %t/compile_commands.json.tmp
 # RUN: sed -e "s|CLANG_CC|%clang|g" %t/compile_commands.json.tmp > %t/compile_commands.json
 # RUN: sed -e "s|DIR|%/t|g" %t/session.jsonrpc.tmpl > %t/session.jsonrpc
+# RUN: sed -e "s|DIR|%/t|g" %t/Use.modmap.tmpl > %t/Use.modmap
 # RUN: %clang -std=c++20 --precompile %t/A.cppm -o %t/A.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/Use.cpp
+# CHECK: CommandMangler expanded 1 response file(s) for {{.*}}/UseRsp.cpp
+# CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/UseRsp.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
@@ -21,12 +26,24 @@ export void printA() {}
 import A;
 void useA() { printA(); }
 
+#--- UseRsp.cpp
+import A;
+void useAFromResponseFile() { printA(); }
+
+#--- Use.modmap.tmpl
+-fmodule-file=A=DIR/A.pcm
+
 #--- compile_commands.json.tmpl
 [
   {
     "directory": "DIR",
     "command": "CLANG_CC -fmodule-file=A=DIR/A.pcm -std=c++20 -c DIR/Use.cpp -o DIR/Use.o",
     "file": "DIR/Use.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC @DIR/Use.modmap -std=c++20 -c DIR/UseRsp.cpp -o DIR/UseRsp.o",
+    "file": "DIR/UseRsp.cpp"
   },
   {
     "directory": "DIR",
@@ -39,6 +56,8 @@ void useA() { printA(); }
 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"clangd","capabilities":{},"trace":"off"}}
 ---
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/Use.cpp","languageId":"cpp","version":1,"text":"import A;\nvoid useA() { printA(); }\n"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp","languageId":"cpp","version":1,"text":"import A;\nvoid useAFromResponseFile() { printA(); }\n"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
