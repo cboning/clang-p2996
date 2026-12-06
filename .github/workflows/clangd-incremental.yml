@@ -41,6 +41,52 @@ jobs:
             clangd-build-ubuntu-24.04-gcc-${{ hashFiles('llvm/CMakeLists.txt', 'clang/CMakeLists.txt', 'clang-tools-extra/CMakeLists.txt') }}-
             clangd-build-ubuntu-24.04-gcc-
 
+      # GitHub checkout refreshes mtimes for every tracked file. That makes
+      # Ninja consider the entire restored build tree stale even when the
+      # source contents are unchanged. Restore old mtimes for unchanged files,
+      # while leaving files changed since the cached build revision untouched.
+      - name: Preserve Ninja incremental state across checkout
+        run: |
+          marker="build/.clangd-incremental-base"
+          if [ ! -s "$marker" ]; then
+            echo "No previous source revision marker; using a clean/incremental first build."
+            exit 0
+          fi
+
+          base="$(cat "$marker")"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          git cat-file -e "$base^{commit}"
+
+          python3 - "$base" "$GITHUB_SHA" <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          base, head = sys.argv[1:]
+          changed = set(subprocess.check_output(
+              ["git", "diff", "--name-only", "-z", base, head]
+          ).decode().rstrip("\0").split("\0"))
+          if changed == {""}:
+              changed.clear()
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          old_time = 946684800  # 2000-01-01 UTC, older than restored build outputs.
+          adjusted = 0
+          for path in tracked:
+              if not path or path in changed or not os.path.lexists(path):
+                  continue
+              try:
+                  os.utime(path, (old_time, old_time), follow_symlinks=False)
+                  adjusted += 1
+              except (NotImplementedError, OSError):
+                  # Ignore platform-specific entries that cannot have mtimes set.
+                  pass
+          print(f"Preserved Ninja timestamps: {adjusted} unchanged tracked files; "
+                f"{len(changed)} changed paths retain checkout timestamps.")
+          PY
+
       - name: Configure LLVM, Clang and clang-tools-extra
         run: |
           cmake -S llvm -B build -G Ninja \
@@ -57,6 +103,9 @@ jobs:
       # This includes modules-prebuilt.test, which verifies actual BMI reuse.
       - name: Build and run clangd tests incrementally
         run: cmake --build build --target check-clangd --parallel 2
+
+      - name: Record source revision for next incremental build
+        run: echo "$GITHUB_SHA" > build/.clangd-incremental-base
 
       - name: Show compiler cache statistics
         if: always()
