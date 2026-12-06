@@ -713,7 +713,12 @@ void ArgStripper::process(std::vector<std::string> &Args) const {
   bool WasXclang = false;
   while (Read < Args.size()) {
     unsigned ArgCount = 0;
-    if (matchingRule(Args[Read], CurrentMode, ArgCount)) {
+    if (const Rule *MatchedRule =
+            matchingRule(Args[Read], CurrentMode, ArgCount)) {
+      log("ArgStripper removing compile argument '{0}' using rule '{1}' "
+          "(mode={2}, consumed={3})",
+          Args[Read], MatchedRule->Text, static_cast<unsigned>(CurrentMode),
+          ArgCount);
       // Delete it and its args.
       if (WasXclang) {
         assert(Write > 0);
