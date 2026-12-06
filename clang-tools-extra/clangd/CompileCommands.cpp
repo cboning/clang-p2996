@@ -212,16 +212,33 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
 #else
   auto Tokenizer = llvm::cl::TokenizeGNUCommandLine;
 #endif
+  auto IsModuleDiagnosticArg = [](llvm::StringRef Arg) {
+    return Arg.starts_with("@") || Arg == "-x" ||
+           Arg.starts_with("-fmodule-file") ||
+           Arg.starts_with("-fmodule-output");
+  };
+  auto LogModuleDiagnosticArgs = [&](llvm::StringRef Stage) {
+    for (size_t I = 0; I < Cmd.size(); ++I)
+      if (IsModuleDiagnosticArg(Cmd[I]))
+        log("CommandMangler {0} argv[{1}] for {2}: {3}", Stage, I, File,
+            Cmd[I]);
+  };
+
   unsigned ResponseFileCount = 0;
   for (const auto &Arg : Cmd)
     if (llvm::StringRef(Arg).starts_with("@"))
       ++ResponseFileCount;
+
+  // Record the command as received from the compilation database. This
+  // distinguishes a missing .modmap from a response-file expansion failure.
+  LogModuleDiagnosticArgs("input");
 
   auto FS = llvm::vfs::getRealFileSystem();
   tooling::addExpandedResponseFiles(Cmd, Command.Directory, Tokenizer, *FS);
   if (ResponseFileCount)
     log("CommandMangler expanded {0} response file(s) for {1}",
         ResponseFileCount, File);
+  LogModuleDiagnosticArgs("after response-file expansion");
 
   // The driver option parser may classify module mappings as input arguments
   // on some toolchain configurations, and the input-stripping pass below
@@ -241,6 +258,8 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
           File, Arg, ModuleFileArgs.back());
     }
   }
+  log("CommandMangler captured {0} -fmodule-file argument token(s) for {1}",
+      ModuleFileArgs.size(), File);
   if (ModuleFileArgs.empty() && ResponseFileCount)
     log("CommandMangler found no -fmodule-file mapping after expanding "
         "response files for {0}",
@@ -363,6 +382,11 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
 
   for (auto &Edit : Config::current().CompileFlags.Edits)
     Edit(Cmd);
+
+  // Config edits and command transfer happen after the initial preservation
+  // pass. Log the final state as well, so a later edit that removes module
+  // mappings is distinguishable from an earlier response-file problem.
+  LogModuleDiagnosticArgs("final");
 
   // The system include extractor needs to run:
   //  - AFTER transferCompileCommand(), because the -x flag it adds may be
