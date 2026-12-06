@@ -253,15 +253,15 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     llvm::StringRef Arg = Cmd[I];
     if (Arg.starts_with("-fmodule-file=")) {
       ModuleFileArgs.push_back(Cmd[I]);
-      ModuleFileArgIndices.push_back(I);
+      ModuleFileArgIndices.push_back(I - 1);
       log("CommandMangler received module mapping for {0}: {1}", File, Arg);
     } else if (Arg == "-fmodule-file" && I + 1 < Cmd.size()) {
       // Also preserve the separate-argument spelling, if accepted by the
       // driver version used to produce this compilation database.
       ModuleFileArgs.push_back(Cmd[I]);
-      ModuleFileArgIndices.push_back(I);
+      ModuleFileArgIndices.push_back(I - 1);
       ModuleFileArgs.push_back(Cmd[++I]);
-      ModuleFileArgIndices.push_back(I);
+      ModuleFileArgIndices.push_back(I - 1);
       log("CommandMangler received separate module mapping for {0}: {1} {2}",
           File, Arg, ModuleFileArgs.back());
     }
