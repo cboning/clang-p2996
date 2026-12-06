@@ -6,6 +6,7 @@ on:
       - clangd-preserve-module-file-mappings
   pull_request:
     branches:
+      - p2996
       - purpose
   workflow_dispatch:
 
