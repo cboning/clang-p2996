@@ -22,12 +22,14 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/Allocator.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include <iterator>
 #include <optional>
 #include <string>
@@ -200,8 +202,20 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
                                 llvm::StringRef File) const {
   std::vector<std::string> &Cmd = Command.CommandLine;
 
-  // CMake may put C++20 module mappings in a response file. Preserve these
-  // explicitly: the driver option parser may classify them as input arguments
+  // Expand response files before parsing or stripping arguments. In
+  // particular, CMake may put C++ module options (-x, -fmodule-output and
+  // -fmodule-file) in a .modmap response file. The compilation database
+  // normally expands these, but commands can also reach the mangler through
+  // other database paths (or overlays) without having been expanded.
+#ifdef _WIN32
+  auto Tokenizer = llvm::cl::TokenizeWindowsCommandLine;
+#else
+  auto Tokenizer = llvm::cl::TokenizeGNUCommandLine;
+#endif
+  auto FS = llvm::vfs::getRealFileSystem();
+  tooling::addExpandedResponseFiles(Cmd, Command.Directory, Tokenizer, *FS);
+
+  // The driver option parser may classify module mappings as input arguments
   // on some toolchain configurations, and the input-stripping pass below
   // would otherwise remove them from clangd's adjusted command.
   llvm::SmallVector<std::string, 8> ModuleFileArgs;
