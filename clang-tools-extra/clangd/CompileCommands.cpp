@@ -219,9 +219,17 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   // on some toolchain configurations, and the input-stripping pass below
   // would otherwise remove them from clangd's adjusted command.
   llvm::SmallVector<std::string, 8> ModuleFileArgs;
-  for (const auto &Arg : Cmd)
-    if (llvm::StringRef(Arg).starts_with("-fmodule-file="))
-      ModuleFileArgs.push_back(Arg);
+  for (size_t I = 0; I < Cmd.size(); ++I) {
+    llvm::StringRef Arg = Cmd[I];
+    if (Arg.starts_with("-fmodule-file=")) {
+      ModuleFileArgs.push_back(Cmd[I]);
+    } else if (Arg == "-fmodule-file" && I + 1 < Cmd.size()) {
+      // Also preserve the separate-argument spelling, if accepted by the
+      // driver version used to produce this compilation database.
+      ModuleFileArgs.push_back(Cmd[I]);
+      ModuleFileArgs.push_back(Cmd[++I]);
+    }
+  }
 
   trace::Span S("AdjustCompileFlags");
   // Most of the modifications below assumes the Cmd starts with a driver name.
@@ -307,9 +315,17 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   // Keep module name -> BMI mappings even if they were mistaken for input
   // arguments by the option parser. They must remain before the `--`
   // separator so the driver applies them to the requested source file.
-  for (const auto &Arg : ModuleFileArgs)
-    if (!llvm::is_contained(Cmd, Arg))
+  unsigned RestoredModuleFileArgs = 0;
+  for (const auto &Arg : ModuleFileArgs) {
+    if (!llvm::is_contained(Cmd, Arg)) {
       Cmd.push_back(Arg);
+      ++RestoredModuleFileArgs;
+    }
+  }
+  if (RestoredModuleFileArgs)
+    log("Restored {0} -fmodule-file argument token(s) removed while adjusting "
+        "the compile command for {1}",
+        RestoredModuleFileArgs, File);
 
   // All the inputs are stripped, append the name for the requested file. Rest
   // of the modifications should respect `--`.
