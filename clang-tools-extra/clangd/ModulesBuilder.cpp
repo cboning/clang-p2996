@@ -216,10 +216,9 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
 
   IntrusiveRefCntPtr<ModuleCache> ModCache = createCrossProcessModuleCache();
   PCHContainerOperations PCHOperations;
-  CodeGenOptions CodeGenOpts;
   ASTReader Reader(
       PP, *ModCache, /*ASTContext=*/nullptr, PCHOperations.getRawReader(),
-      CodeGenOpts, {},
+      /*Extensions=*/{},
       /*isysroot=*/"",
       /*DisableValidationKind=*/DisableValidationForModuleKind::None,
       /*AllowASTWithCompilerErrors=*/false,
