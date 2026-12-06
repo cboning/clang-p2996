@@ -244,16 +244,24 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   // on some toolchain configurations, and the input-stripping pass below
   // would otherwise remove them from clangd's adjusted command.
   llvm::SmallVector<std::string, 8> ModuleFileArgs;
+  // Keep the original argv indices as well: the driver option parser may
+  // misclassify a -fmodule-file argument as OPT_INPUT. Such an argument must
+  // be stripped from the command like other inputs, but it must not be used
+  // to select TransferFrom (the .pcm suffix is not the source file's language).
+  llvm::SmallVector<unsigned, 8> ModuleFileArgIndices;
   for (size_t I = 0; I < Cmd.size(); ++I) {
     llvm::StringRef Arg = Cmd[I];
     if (Arg.starts_with("-fmodule-file=")) {
       ModuleFileArgs.push_back(Cmd[I]);
+      ModuleFileArgIndices.push_back(I);
       log("CommandMangler received module mapping for {0}: {1}", File, Arg);
     } else if (Arg == "-fmodule-file" && I + 1 < Cmd.size()) {
       // Also preserve the separate-argument spelling, if accepted by the
       // driver version used to produce this compilation database.
       ModuleFileArgs.push_back(Cmd[I]);
+      ModuleFileArgIndices.push_back(I);
       ModuleFileArgs.push_back(Cmd[++I]);
+      ModuleFileArgIndices.push_back(I);
       log("CommandMangler received separate module mapping for {0}: {1} {2}",
           File, Arg, ModuleFileArgs.back());
     }
@@ -329,8 +337,18 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   // following steps apply in more cases (like setting -x, which only affects
   // inputs that come after it).
   for (auto *Input : ArgList.filtered(driver::options::OPT_INPUT)) {
-    SawInput(Input->getValue(0));
-    IndicesToDrop.push_back(Input->getIndex());
+    unsigned Index = Input->getIndex();
+    if (llvm::is_contained(ModuleFileArgIndices, Index)) {
+      // A module mapping can look like an input because its value ends in
+      // .pcm. Do not let it trigger transferCompileCommand(): it is an option,
+      // not the source file whose language mode should be transferred.
+      log("CommandMangler excludes module mapping argv[{0}] from source "
+          "language detection for {1}",
+          Index, File);
+    } else {
+      SawInput(Input->getValue(0));
+    }
+    IndicesToDrop.push_back(Index);
   }
   // Anything after `--` is also treated as input, drop them as well.
   if (auto *DashDash =
