@@ -388,6 +388,8 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   Cmd.push_back(File.str());
 
   if (TransferFrom) {
+    log("CommandMangler transferring compile command from {0} to {1}",
+        *TransferFrom, File);
     tooling::CompileCommand TransferCmd;
     TransferCmd.Filename = std::move(*TransferFrom);
     TransferCmd.CommandLine = std::move(Cmd);
@@ -396,6 +398,7 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     assert(Cmd.size() >= 2 && Cmd.back() == File &&
            Cmd[Cmd.size() - 2] == "--" &&
            "TransferCommand should produce a command ending in -- filename");
+    LogModuleDiagnosticArgs("after transferCompileCommand");
   }
 
   for (auto &Edit : Config::current().CompileFlags.Edits)
