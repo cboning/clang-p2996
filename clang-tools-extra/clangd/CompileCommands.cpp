@@ -401,8 +401,17 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     LogModuleDiagnosticArgs("after transferCompileCommand");
   }
 
-  for (auto &Edit : Config::current().CompileFlags.Edits)
+  unsigned CompileFlagsEditIndex = 0;
+  for (auto &Edit : Config::current().CompileFlags.Edits) {
     Edit(Cmd);
+    log("CommandMangler after CompileFlags.Edit[{0}] for {1}: module mappings {2}",
+        CompileFlagsEditIndex++, File,
+        llvm::count_if(Cmd, [](llvm::StringRef Arg) {
+          return Arg.starts_with("-fmodule-file");
+        }));
+    LogModuleDiagnosticArgs("after CompileFlags.Edit");
+  }
+  LogModuleDiagnosticArgs("before SystemIncludeExtractor");
 
   // The system include extractor needs to run:
   //  - AFTER transferCompileCommand(), because the -x flag it adds may be
@@ -415,9 +424,11 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   //    e.g. changing gcc to /path/to/clang/bin/gcc
   if (SystemIncludeExtractor) {
     SystemIncludeExtractor(Command, File);
+    LogModuleDiagnosticArgs("after SystemIncludeExtractor");
   }
 
   tooling::addTargetAndModeForProgramName(Cmd, Cmd.front());
+  LogModuleDiagnosticArgs("after addTargetAndModeForProgramName");
 
   // Check whether the flag exists in the command.
   auto HasExact = [&](llvm::StringRef Flag) {
@@ -433,6 +444,7 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   llvm::erase_if(Cmd, [](llvm::StringRef Elem) {
     return Elem.starts_with("--save-temps") || Elem.starts_with("-save-temps");
   });
+  LogModuleDiagnosticArgs("after save-temps removal");
 
   std::vector<std::string> ToAppend;
   if (ResourceDir && !HasExact("-resource-dir") && !HasPrefix("-resource-dir="))
