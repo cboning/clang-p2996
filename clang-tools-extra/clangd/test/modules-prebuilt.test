@@ -14,9 +14,9 @@
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/Use.cpp
-# CHECK: CommandMangler received module mapping for {{.*}}/UseRsp.cpp: -fmodule-file=A={{.*}}/A.pcm
-# CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
-# CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/UseRsp.cpp
+# CHECK: CommandMangler received module mapping for {{.*}}/UseRsp.cpp: -fmodule-file=B={{.*}}/B.pcm
+# CHECK: Parsed prebuilt BMI mapping for B: {{.*}}/B.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/B.pcm of module B from command for {{.*}}/UseRsp.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
