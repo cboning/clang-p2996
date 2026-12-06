@@ -505,8 +505,12 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
     const CachingProjectModules &MDB,
     ReusablePrerequisiteModules &BuiltModuleFiles) {
   auto Cmd = getModuleUnitCompileCommand(CommandFile, MDB);
-  if (!Cmd)
+  if (!Cmd) {
+    log("Cannot recover prebuilt BMI mapping for module {0} from {1}: "
+        "no compile command is available",
+        ModuleName, CommandFile);
     return false;
+  }
 
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
@@ -514,12 +518,20 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
 
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
-  if (!CI)
+  if (!CI) {
+    log("Cannot recover prebuilt BMI mapping for module {0} from {1}: "
+        "the compile command could not be converted to a compiler invocation",
+        ModuleName, CommandFile);
     return false;
+  }
 
   auto It = CI->getHeaderSearchOpts().PrebuiltModuleFiles.find(ModuleName);
-  if (It == CI->getHeaderSearchOpts().PrebuiltModuleFiles.end())
+  if (It == CI->getHeaderSearchOpts().PrebuiltModuleFiles.end()) {
+    log("No -fmodule-file mapping for required module {0} in compile command "
+        "for {1}; clangd will try another command or build the module",
+        ModuleName, CommandFile);
     return false;
+  }
 
   // Relative -fmodule-file= paths are relative to the command's working
   // directory, not clangd's current working directory.
@@ -533,9 +545,20 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
 
   // The caller visits modules in dependency order, so already accepted or
   // rebuilt prerequisites are available while validating this BMI.
-  if (!IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
-                            TFS.view(std::nullopt)))
+  if (!llvm::sys::fs::exists(AbsoluteModuleFilePath)) {
+    log("Cannot reuse -fmodule-file mapping for module {0} from {1}: "
+        "BMI does not exist at {2}",
+        ModuleName, CommandFile, AbsoluteModuleFilePath);
     return false;
+  }
+
+  if (!IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
+                            TFS.view(std::nullopt))) {
+    log("Cannot reuse -fmodule-file mapping for module {0} from {1}: "
+        "BMI at {2} is unreadable, stale, or has unavailable prerequisites",
+        ModuleName, CommandFile, AbsoluteModuleFilePath);
+    return false;
+  }
 
   log("Reusing prebuilt module file {0} of module {1} from command for {2}",
       AbsoluteModuleFilePath, ModuleName, CommandFile);
@@ -583,6 +606,11 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
         getPrebuiltModuleFile(ReqModuleName, ReqFileName, TFS, MDB,
                               BuiltModuleFiles))
       continue;
+
+    if (!ReqFileName.empty())
+      log("No usable prebuilt BMI mapping found for module {0}; "
+          "clangd will supplement it by building the module from {1}",
+          ReqModuleName, ReqFileName);
 
     // A third-party module may have no source file visible to clangd. It is
     // still usable when the consuming compile command supplied a valid BMI.
