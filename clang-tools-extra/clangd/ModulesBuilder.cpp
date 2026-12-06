@@ -216,15 +216,28 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
 
   IntrusiveRefCntPtr<ModuleCache> ModCache = createCrossProcessModuleCache();
   PCHContainerOperations PCHOperations;
-  ASTReader Reader(PP, *ModCache, /*ASTContext=*/nullptr,
-                   PCHOperations.getRawReader(), {});
+  CodeGenOptions CodeGenOpts;
+  ASTReader Reader(
+      PP, *ModCache, /*ASTContext=*/nullptr, PCHOperations.getRawReader(),
+      CodeGenOpts, {},
+      /*isysroot=*/"",
+      /*DisableValidationKind=*/DisableValidationForModuleKind::None,
+      /*AllowASTWithCompilerErrors=*/false,
+      /*AllowConfigurationMismatch=*/false,
+      /*ValidateSystemInputs=*/false,
+      /*ForceValidateUserInputs=*/true,
+      /*ValidateASTInputFilesContent=*/true);
 
   // We don't need any listener here. By default it will use a validator
   // listener.
   Reader.setListener(nullptr);
 
-  auto ReadResult = Reader.ReadAST(ModuleFilePath, serialization::MK_MainFile,
-                                   SourceLocation(), ASTReader::ARR_None);
+  // Treat stale input files as an expected validation result. This lets the
+  // caller reject the BMI without conflating staleness with a malformed file.
+  auto ReadResult =
+      Reader.ReadAST(ModuleFileName::makeExplicit(ModuleFilePath),
+                     serialization::MK_MainFile, SourceLocation(),
+                     ASTReader::ARR_OutOfDate);
   if (ReadResult != ASTReader::Success) {
     log("Prebuilt BMI validation failed for {0}: ASTReader::ReadAST returned "
         "status {1}",
