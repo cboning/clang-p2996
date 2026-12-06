@@ -479,11 +479,11 @@ public:
     return getCDB().getCompileCommand(File);
   }
 
-  /// Try to reuse module files already provided by the compilation command.
-  void getPrebuiltModuleFiles(PathRef ModuleUnitFileName,
-                              const ThreadsafeFS &TFS,
-                              const CachingProjectModules &MDB,
-                              ReusablePrerequisiteModules &BuiltModuleFiles);
+  /// Try to reuse the BMI for one module from a consumer or producer command.
+  bool getPrebuiltModuleFile(StringRef ModuleName, PathRef CommandFile,
+                             const ThreadsafeFS &TFS,
+                             const CachingProjectModules &MDB,
+                             ReusablePrerequisiteModules &BuiltModuleFiles);
 
   llvm::Error
   getOrBuildModuleFile(PathRef RequiredSource, StringRef ModuleName,
@@ -495,13 +495,13 @@ private:
   ModuleNameToSourceCache ProjectModulesCache;
 };
 
-void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFiles(
-    PathRef ModuleUnitFileName, const ThreadsafeFS &TFS,
+bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
+    StringRef ModuleName, PathRef CommandFile, const ThreadsafeFS &TFS,
     const CachingProjectModules &MDB,
     ReusablePrerequisiteModules &BuiltModuleFiles) {
-  auto Cmd = getModuleUnitCompileCommand(ModuleUnitFileName, MDB);
+  auto Cmd = getModuleUnitCompileCommand(CommandFile, MDB);
   if (!Cmd)
-    return;
+    return false;
 
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
@@ -510,33 +510,34 @@ void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFiles(
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
   if (!CI)
-    return;
+    return false;
 
-  // Reuse only BMIs whose recorded inputs are still up to date. Relative
-  // paths in -fmodule-file= are relative to the producer's compilation
+  auto It = CI->getHeaderSearchOpts().PrebuiltModuleFiles.find(ModuleName);
+  if (It == CI->getHeaderSearchOpts().PrebuiltModuleFiles.end())
+    return false;
+
+  // Relative -fmodule-file= paths are relative to the command's working
   // directory, not clangd's current working directory.
-  for (const auto &[PrebuiltModuleName, ModuleFilePath] :
-       CI->getHeaderSearchOpts().PrebuiltModuleFiles) {
-    if (BuiltModuleFiles.isModuleUnitBuilt(PrebuiltModuleName))
-      continue;
-
-    llvm::SmallString<256> AbsoluteModuleFilePath;
-    if (llvm::sys::path::is_relative(ModuleFilePath)) {
-      AbsoluteModuleFilePath = Inputs.CompileCommand.Directory;
-      llvm::sys::path::append(AbsoluteModuleFilePath, ModuleFilePath);
-    } else {
-      AbsoluteModuleFilePath = ModuleFilePath;
-    }
-
-    if (IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
-                             TFS.view(std::nullopt))) {
-      log("Reusing prebuilt module file {0} of module {1} for {2}",
-          AbsoluteModuleFilePath, PrebuiltModuleName, ModuleUnitFileName);
-      BuiltModuleFiles.addModuleFile(std::make_shared<const ModuleFile>(
-          PrebuiltModuleName, AbsoluteModuleFilePath,
-          /*RemoveOnDestruction=*/false));
-    }
+  llvm::SmallString<256> AbsoluteModuleFilePath;
+  if (llvm::sys::path::is_relative(It->second)) {
+    AbsoluteModuleFilePath = Inputs.CompileCommand.Directory;
+    llvm::sys::path::append(AbsoluteModuleFilePath, It->second);
+  } else {
+    AbsoluteModuleFilePath = It->second;
   }
+
+  // The caller visits modules in dependency order, so already accepted or
+  // rebuilt prerequisites are available while validating this BMI.
+  if (!IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
+                            TFS.view(std::nullopt)))
+    return false;
+
+  log("Reusing prebuilt module file {0} of module {1} from command for {2}",
+      AbsoluteModuleFilePath, ModuleName, CommandFile);
+  BuiltModuleFiles.addModuleFile(std::make_shared<const ModuleFile>(
+      ModuleName, AbsoluteModuleFilePath,
+      /*RemoveOnDestruction=*/false));
+  return true;
 }
 
 llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
@@ -545,24 +546,8 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
   if (BuiltModuleFiles.isModuleUnitBuilt(ModuleName))
     return llvm::Error::success();
 
-  std::string ModuleUnitFileName =
-      MDB.getSourceForModuleName(ModuleName, RequiredSource);
-  /// It is possible that we're meeting third party modules (modules whose
-  /// source are not in the project. e.g, the std module may be a third-party
-  /// module for most project) or something wrong with the implementation of
-  /// ProjectModules.
-  /// FIXME: How should we treat third party modules here? If we want to ignore
-  /// third party modules, we should return true instead of false here.
-  /// Currently we simply bail out.
-  if (ModuleUnitFileName.empty())
-    return llvm::createStringError(
-        llvm::formatv("Don't get the module unit for module {0}", ModuleName));
-
-  // First reuse valid BMIs supplied by the module unit's compile command.
-  // This avoids rebuilding modules already produced by the build system.
-  getPrebuiltModuleFiles(ModuleUnitFileName, TFS, MDB, BuiltModuleFiles);
-
-  // Get Required modules in topological order.
+  // Get required modules in topological order. This also lets us validate
+  // each prebuilt BMI after its prerequisites have been made available.
   auto ReqModuleNames = getAllRequiredModules(RequiredSource, MDB, ModuleName);
   for (llvm::StringRef ReqModuleName : ReqModuleNames) {
     if (BuiltModuleFiles.isModuleUnitBuilt(ReqModuleName))
@@ -581,6 +566,26 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
 
     std::string ReqFileName =
         MDB.getSourceForModuleName(ReqModuleName, RequiredSource);
+
+    // The consuming command (e.g. CMake's .modmap response file) carries the
+    // authoritative module-name -> BMI mappings for this translation unit.
+    // Try it first, then the producer command for build systems that only put
+    // dependency mappings on module-unit commands.
+    if (getPrebuiltModuleFile(ReqModuleName, RequiredSource, TFS, MDB,
+                              BuiltModuleFiles))
+      continue;
+    if (!ReqFileName.empty() &&
+        getPrebuiltModuleFile(ReqModuleName, ReqFileName, TFS, MDB,
+                              BuiltModuleFiles))
+      continue;
+
+    // A third-party module may have no source file visible to clangd. It is
+    // still usable when the consuming compile command supplied a valid BMI.
+    if (ReqFileName.empty())
+      return llvm::createStringError(
+          llvm::formatv("Don't get the module unit or a valid prebuilt BMI for "
+                        "module {0}", ReqModuleName));
+
     auto Cmd = getModuleUnitCompileCommand(ReqFileName, MDB);
     if (!Cmd)
       return llvm::createStringError(
