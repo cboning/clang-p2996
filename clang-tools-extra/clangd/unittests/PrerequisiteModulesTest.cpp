@@ -663,16 +663,21 @@ import M;
   ModuleInfo->adjustHeaderSearchOptions(HS);
   ASSERT_EQ(HS.PrebuiltModuleFiles.count("M"), 1u);
 
-  CDB.ExtraClangFlags.push_back(
-      "-fmodule-file=M=" + HS.PrebuiltModuleFiles["M"]);
+  SmallString<256> RelativeBMI(TestDir);
+  llvm::sys::path::append(RelativeBMI, "M.pcm");
+  ASSERT_FALSE(llvm::sys::fs::copy_file(HS.PrebuiltModuleFiles["M"],
+                                        RelativeBMI));
+
+  // CMake-style module maps may contain paths relative to the compilation
+  // directory. clangd must resolve them against that directory.
+  CDB.ExtraClangFlags.push_back("-fmodule-file=M=M.pcm");
   ModulesBuilder Builder2(CDB);
   auto ModuleInfo2 =
       Builder2.buildPrerequisiteModulesFor(getFullPath("U.cpp"), FS);
   HeaderSearchOptions HS2(TestDir);
   ModuleInfo2->adjustHeaderSearchOptions(HS2);
 
-  // A valid prebuilt BMI should be reused, not rebuilt to a new path.
-  EXPECT_EQ(HS.PrebuiltModuleFiles, HS2.PrebuiltModuleFiles);
+  EXPECT_EQ(HS2.PrebuiltModuleFiles["M"], RelativeBMI.str());
 }
 
 
