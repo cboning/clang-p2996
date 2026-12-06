@@ -11,6 +11,8 @@
 # RUN: %clang -std=c++20 --precompile %t/A.cppm -o %t/A.pcm
 # RUN: %clang -std=c++20 --precompile %t/B.cppm -o %t/B.pcm
 # RUN: %clang -std=c++20 --precompile %t/External.cppm -o %t/External.pcm
+# RUN: %clang -std=c++20 --precompile %t/Base.cppm -o %t/Base.pcm
+# RUN: %clang -std=c++20 -fmodule-file=Base=%t/Base.pcm --precompile %t/Layer.cppm -o %t/Layer.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
@@ -20,6 +22,10 @@
 # CHECK: Reusing prebuilt module file {{.*}}/B.pcm of module B from command for {{.*}}/UseRsp.cpp
 # CHECK: Parsed prebuilt BMI mapping for ThirdParty: {{.*}}/External.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/External.pcm of module ThirdParty from command for {{.*}}/UseExternal.cpp
+# CHECK: Parsed prebuilt BMI mapping for Layer: {{.*}}/Layer.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
+# CHECK: Parsed prebuilt BMI mapping for Base: {{.*}}/Base.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Base.pcm of module Base from command for {{.*}}/UseLayer.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
@@ -45,6 +51,19 @@ export void printExternal() {}
 #--- UseExternal.cpp
 import ThirdParty;
 void useExternal() { printExternal(); }
+
+#--- Base.cppm
+export module Base;
+export int baseValue() { return 42; }
+
+#--- Layer.cppm
+export module Layer;
+import Base;
+export int layerValue() { return baseValue() + 1; }
+
+#--- UseLayer.cpp
+import Layer;
+int useLayer() { return layerValue(); }
 
 #--- Use.modmap.tmpl
 -fmodule-file=B=DIR/B.pcm
@@ -75,6 +94,21 @@ void useExternal() { printExternal(); }
     "directory": "DIR",
     "command": "CLANG_CC -fmodule-file=ThirdParty=DIR/External.pcm -std=c++20 -c DIR/UseExternal.cpp -o DIR/UseExternal.o",
     "file": "DIR/UseExternal.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=Layer=DIR/Layer.pcm -fmodule-file=Base=DIR/Base.pcm -std=c++20 -c DIR/UseLayer.cpp -o DIR/UseLayer.o",
+    "file": "DIR/UseLayer.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -c DIR/Base.cppm --precompile -o DIR/Base.pcm",
+    "file": "DIR/Base.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -fmodule-file=Base=DIR/Base.pcm -c DIR/Layer.cppm --precompile -o DIR/Layer.pcm",
+    "file": "DIR/Layer.cppm"
   }
 ]
 
@@ -90,6 +124,10 @@ void useExternal() { printExternal(); }
 {"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseExternal.cpp"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp","languageId":"cpp","version":1,"text":"import Layer;\\nint useLayer() { return layerValue(); }\\n"}}}
+---
+{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
