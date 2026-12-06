@@ -180,6 +180,7 @@ int useStale() { return staleValue(); }
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp","languageId":"cpp","version":1,"text":"import std;\nint useStdFixture() { return stdFixtureValue(); }\n"}}}
 ---
 {"jsonrpc":"2.0","id":5,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp"}}}
+---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
 {"jsonrpc":"2.0","method":"exit"}
