@@ -1,0 +1,71 @@
+name: clangd incremental module tests
+
+on:
+  push:
+    branches:
+      - clangd-preserve-module-file-mappings
+  pull_request:
+    branches:
+      - purpose
+  workflow_dispatch:
+
+concurrency:
+  group: clangd-module-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clangd-module-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake ccache python3 libxml2-dev libzstd-dev zlib1g-dev libffi-dev libedit-dev
+
+      - name: Restore incremental build and compiler caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            build
+            ~/.cache/ccache
+          key: clangd-build-ubuntu-24.04-gcc-${{ hashFiles('llvm/CMakeLists.txt', 'clang/CMakeLists.txt', 'clang-tools-extra/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            clangd-build-ubuntu-24.04-gcc-${{ hashFiles('llvm/CMakeLists.txt', 'clang/CMakeLists.txt', 'clang-tools-extra/CMakeLists.txt') }}-
+            clangd-build-ubuntu-24.04-gcc-
+
+      - name: Configure LLVM, Clang and clang-tools-extra
+        run: |
+          cmake -S llvm -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra" \
+            -DLLVM_TARGETS_TO_BUILD=Native \
+            -DLLVM_ENABLE_ASSERTIONS=ON \
+            -DCLANGD_BUILD_XPC=OFF \
+            -DCLANGD_ENABLE_REMOTE=OFF
+
+      - name: Build clangd unit tests incrementally
+        run: cmake --build build --target ClangdTests --parallel 2
+
+      - name: Run module and compile-command tests
+        run: |
+          TEST_BIN="$(find build -type f -name ClangdTests -perm -111 -print -quit)"
+          if [ -z "$TEST_BIN" ]; then
+            echo "::error::ClangdTests executable was not produced"
+            find build -type f -iname '*clangd*test*' -print | head -100
+            exit 1
+          fi
+          echo "Running $TEST_BIN"
+          "$TEST_BIN" --gtest_filter='PrerequisiteModulesTests.*:CommandMangler.*'
+
+      - name: Show compiler cache statistics
+        if: always()
+        run: ccache --show-stats
