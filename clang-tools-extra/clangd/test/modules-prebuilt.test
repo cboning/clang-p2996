@@ -13,7 +13,7 @@
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/Use.cpp
-# CHECK: CommandMangler expanded 1 response file(s) for {{.*}}/UseRsp.cpp
+# CHECK: CommandMangler received module mapping for {{.*}}/UseRsp.cpp: -fmodule-file=A={{.*}}/A.pcm
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/UseRsp.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
@@ -58,6 +58,8 @@ void useAFromResponseFile() { printA(); }
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/Use.cpp","languageId":"cpp","version":1,"text":"import A;\nvoid useA() { printA(); }\n"}}}
 ---
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp","languageId":"cpp","version":1,"text":"import A;\nvoid useAFromResponseFile() { printA(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
