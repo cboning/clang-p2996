@@ -255,13 +255,8 @@ bool IsModuleFilesUpToDate(
 /// module file are stored in \param BuiltModuleFiles.
 llvm::Expected<ModuleFile>
 buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
-                const GlobalCompilationDatabase &CDB, const ThreadsafeFS &TFS,
+                tooling::CompileCommand Cmd, const ThreadsafeFS &TFS,
                 const ReusablePrerequisiteModules &BuiltModuleFiles) {
-  // Try cheap operation earlier to boil-out cheaply if there are problems.
-  auto Cmd = CDB.getCompileCommand(ModuleUnitFileName);
-  if (!Cmd)
-    return llvm::createStringError(
-        llvm::formatv("No compile command for {0}", ModuleUnitFileName));
 
   llvm::SmallString<256> ModuleFilesPrefix =
       getUniqueModuleFilesPath(ModuleUnitFileName);
@@ -270,7 +265,7 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
 
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
-  Inputs.CompileCommand = std::move(*Cmd);
+  Inputs.CompileCommand = std::move(Cmd);
 
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
@@ -429,6 +424,11 @@ public:
     return Result;
   }
 
+  std::optional<tooling::CompileCommand>
+  getCompileCommand(PathRef File) const override {
+    return MDB->getCompileCommand(File);
+  }
+
 private:
   std::unique_ptr<ProjectModules> MDB;
   ModuleNameToSourceCache &Cache;
@@ -469,9 +469,20 @@ public:
   }
   const GlobalCompilationDatabase &getCDB() const { return Cache.getCDB(); }
 
+  /// Prefer the consuming project's exact compile command for module units
+  /// outside the directory covered by the global compilation database.
+  std::optional<tooling::CompileCommand>
+  getModuleUnitCompileCommand(PathRef File,
+                              const CachingProjectModules &MDB) const {
+    if (auto Cmd = MDB.getCompileCommand(File))
+      return Cmd;
+    return getCDB().getCompileCommand(File);
+  }
+
   /// Try to reuse module files already provided by the compilation command.
   void getPrebuiltModuleFiles(PathRef ModuleUnitFileName,
                               const ThreadsafeFS &TFS,
+                              const CachingProjectModules &MDB,
                               ReusablePrerequisiteModules &BuiltModuleFiles);
 
   llvm::Error
@@ -486,8 +497,9 @@ private:
 
 void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFiles(
     PathRef ModuleUnitFileName, const ThreadsafeFS &TFS,
+    const CachingProjectModules &MDB,
     ReusablePrerequisiteModules &BuiltModuleFiles) {
-  auto Cmd = getCDB().getCompileCommand(ModuleUnitFileName);
+  auto Cmd = getModuleUnitCompileCommand(ModuleUnitFileName, MDB);
   if (!Cmd)
     return;
 
@@ -548,7 +560,7 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
 
   // First reuse valid BMIs supplied by the module unit's compile command.
   // This avoids rebuilding modules already produced by the build system.
-  getPrebuiltModuleFiles(ModuleUnitFileName, TFS, BuiltModuleFiles);
+  getPrebuiltModuleFiles(ModuleUnitFileName, TFS, MDB, BuiltModuleFiles);
 
   // Get Required modules in topological order.
   auto ReqModuleNames = getAllRequiredModules(RequiredSource, MDB, ModuleName);
@@ -569,8 +581,13 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
 
     std::string ReqFileName =
         MDB.getSourceForModuleName(ReqModuleName, RequiredSource);
-    llvm::Expected<ModuleFile> MF = buildModuleFile(
-        ReqModuleName, ReqFileName, getCDB(), TFS, BuiltModuleFiles);
+    auto Cmd = getModuleUnitCompileCommand(ReqFileName, MDB);
+    if (!Cmd)
+      return llvm::createStringError(
+          llvm::formatv("No compile command for {0}", ReqFileName));
+    llvm::Expected<ModuleFile> MF =
+        buildModuleFile(ReqModuleName, ReqFileName, std::move(*Cmd), TFS,
+                        BuiltModuleFiles);
     if (llvm::Error Err = MF.takeError())
       return Err;
 
