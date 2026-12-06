@@ -13,6 +13,7 @@
 
 #include "Annotations.h"
 #include "CodeComplete.h"
+#include "CompileCommands.h"
 #include "Compiler.h"
 #include "ModulesBuilder.h"
 #include "ScanningProjectModules.h"
@@ -49,6 +50,11 @@ public:
                                      PathRef RequiredSrcFile) override {
     Count++;
     return Underlying->getSourceForModuleName(ModuleName, RequiredSrcFile);
+  }
+
+  std::optional<tooling::CompileCommand>
+  getCompileCommand(PathRef File) const override {
+    return Underlying->getCompileCommand(File);
   }
 
 private:
@@ -643,6 +649,107 @@ import M;
   Builder.buildPrerequisiteModulesFor(getFullPath("B.cppm"), FS);
   EXPECT_EQ(CDB.getGlobalScanningCount(), 1u);
 }
+
+
+TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileFromResponseFileTest) {
+  // First, use clangd's module builder to create a valid BMI that represents
+  // an artifact already produced by the build system.
+  MockDirectoryCompilationDatabase ProducerCDB(TestDir, FS);
+  ProducerCDB.addFile("M.cppm", R"cpp(
+export module M;
+export constexpr int value = 42;
+  )cpp");
+  ProducerCDB.addFile("Use.cpp", R"cpp(
+import M;
+int use() { return value; }
+  )cpp");
+
+  ModulesBuilder ProducerBuilder(ProducerCDB);
+  auto ProducerModules =
+      ProducerBuilder.buildPrerequisiteModulesFor(getFullPath("Use.cpp"), FS);
+  ASSERT_TRUE(ProducerModules);
+
+  HeaderSearchOptions ProducerHS(TestDir);
+  ProducerModules->adjustHeaderSearchOptions(ProducerHS);
+  ASSERT_EQ(ProducerHS.PrebuiltModuleFiles.count("M"), 1u);
+
+  SmallString<256> PrebuiltBMI(TestDir);
+  llvm::sys::path::append(PrebuiltBMI, "M.pcm");
+  ASSERT_FALSE(llvm::sys::fs::copy_file(
+      ProducerHS.PrebuiltModuleFiles["M"], PrebuiltBMI));
+
+  // CMake stores module mappings in a .modmap response file. Keep the BMI
+  // path relative to the compile command's working directory.
+  SmallString<256> ModmapPath(TestDir);
+  llvm::sys::path::append(ModmapPath, "consumer.modmap");
+  {
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(ModmapPath, EC);
+    ASSERT_FALSE(EC);
+    OS << "-fmodule-file=M=M.pcm\n";
+    OS.close();
+  }
+
+  // Expose only the consumer TU to this compilation database. This models a
+  // third-party/prebuilt module whose source is not part of the current
+  // project: clangd must get the module from the consumer's command.
+  MockDirectoryCompilationDatabase ConsumerCDB(TestDir, FS);
+  ConsumerCDB.addFile("Consumer.cpp", R"cpp(
+import M;
+int consume() { return value; }
+  )cpp");
+  ConsumerCDB.ExtraClangFlags.push_back("@consumer.modmap");
+
+  OverlayCDB MangledCDB(&ConsumerCDB, {}, CommandMangler::forTests());
+  ModulesBuilder ConsumerBuilder(MangledCDB);
+  auto ConsumerModules = ConsumerBuilder.buildPrerequisiteModulesFor(
+      getFullPath("Consumer.cpp"), FS);
+  ASSERT_TRUE(ConsumerModules);
+
+  HeaderSearchOptions ConsumerHS(TestDir);
+  ConsumerModules->adjustHeaderSearchOptions(ConsumerHS);
+
+  // The dependency was reused from the response file, not rebuilt by clangd.
+  ASSERT_EQ(ConsumerHS.PrebuiltModuleFiles.count("M"), 1u);
+  EXPECT_EQ(ConsumerHS.PrebuiltModuleFiles["M"], PrebuiltBMI.str());
+}
+
+TEST_F(PrerequisiteModulesTests, PrebuiltModuleFileTest) {
+  MockDirectoryCompilationDatabase CDB(TestDir, FS);
+
+  CDB.addFile("M.cppm", R"cpp(
+export module M;
+  )cpp");
+
+  CDB.addFile("U.cpp", R"cpp(
+import M;
+  )cpp");
+
+  // Build a BMI once, then make the module's compile command advertise it.
+  ModulesBuilder Builder(CDB);
+  auto ModuleInfo =
+      Builder.buildPrerequisiteModulesFor(getFullPath("U.cpp"), FS);
+  HeaderSearchOptions HS(TestDir);
+  ModuleInfo->adjustHeaderSearchOptions(HS);
+  ASSERT_EQ(HS.PrebuiltModuleFiles.count("M"), 1u);
+
+  SmallString<256> RelativeBMI(TestDir);
+  llvm::sys::path::append(RelativeBMI, "M.pcm");
+  ASSERT_FALSE(llvm::sys::fs::copy_file(HS.PrebuiltModuleFiles["M"],
+                                        RelativeBMI));
+
+  // CMake-style module maps may contain paths relative to the compilation
+  // directory. clangd must resolve them against that directory.
+  CDB.ExtraClangFlags.push_back("-fmodule-file=M=M.pcm");
+  ModulesBuilder Builder2(CDB);
+  auto ModuleInfo2 =
+      Builder2.buildPrerequisiteModulesFor(getFullPath("U.cpp"), FS);
+  HeaderSearchOptions HS2(TestDir);
+  ModuleInfo2->adjustHeaderSearchOptions(HS2);
+
+  EXPECT_EQ(HS2.PrebuiltModuleFiles["M"], RelativeBMI.str());
+}
+
 
 } // namespace
 } // namespace clang::clangd

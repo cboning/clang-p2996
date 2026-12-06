@@ -4,6 +4,10 @@ lit.llvm.initialize(lit_config, config)
 lit.llvm.llvm_config.use_clang([], [], required=False)
 lit.llvm.llvm_config.use_default_substitutions()
 
+# clangd's lit suite does not normally invoke the compiler directly. Module
+# BMI regression tests need a real compiler to create the prebuilt PCM.
+config.substitutions.append(("%clang", config.llvm_tools_dir + "/clang"))
+
 config.name = "Clangd"
 config.suffixes = [".test"]
 config.excludes = ["Inputs"]
