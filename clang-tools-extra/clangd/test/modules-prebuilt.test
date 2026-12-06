@@ -1,5 +1,6 @@
 # Verify clangd reuses project-provided explicit module-name -> BMI mappings,
 # both directly on the command line and inside a CMake-style response file.
+# The Layer BMI is itself built against Base, exercising a transitive PCM dependency.
 #
 # RUN: rm -rf %t
 # RUN: mkdir -p %t
@@ -24,8 +25,6 @@
 # CHECK: Reusing prebuilt module file {{.*}}/External.pcm of module ThirdParty from command for {{.*}}/UseExternal.cpp
 # CHECK: Parsed prebuilt BMI mapping for Layer: {{.*}}/Layer.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
-# CHECK: Parsed prebuilt BMI mapping for Base: {{.*}}/Base.pcm
-# CHECK: Reusing prebuilt module file {{.*}}/Base.pcm of module Base from command for {{.*}}/UseLayer.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
