@@ -23,6 +23,8 @@
 # CHECK: Reusing prebuilt module file {{.*}}/B.pcm of module B from command for {{.*}}/UseRsp.cpp
 # CHECK: Parsed prebuilt BMI mapping for ThirdParty: {{.*}}/External.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/External.pcm of module ThirdParty from command for {{.*}}/UseExternal.cpp
+# CHECK: Parsed prebuilt BMI mapping for Base: {{.*}}/Base.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Base.pcm of module Base from command for {{.*}}/UseLayer.cpp
 # CHECK: Parsed prebuilt BMI mapping for Layer: {{.*}}/Layer.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
