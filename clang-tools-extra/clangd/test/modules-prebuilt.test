@@ -85,7 +85,9 @@ void useExternal() { printExternal(); }
 ---
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp","languageId":"cpp","version":1,"text":"import B;\nvoid useBFromResponseFile() { printB(); }\n"}}}
 ---
-{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseExternal.cpp","languageId":"cpp","version":1,"text":"import ThirdParty;\\nvoid useExternal() { printExternal(); }\\n"}}}\n---\n{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp"}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseExternal.cpp","languageId":"cpp","version":1,"text":"import ThirdParty;\\nvoid useExternal() { printExternal(); }\\n"}}}
+---
+{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
