@@ -261,7 +261,7 @@ buildModuleFile(llvm::StringRef ModuleName, PathRef ModuleUnitFileName,
   llvm::SmallString<256> ModuleFilesPrefix =
       getUniqueModuleFilesPath(ModuleUnitFileName);
 
-  Cmd->Output = getModuleFilePath(ModuleName, ModuleFilesPrefix);
+  Cmd.Output = getModuleFilePath(ModuleName, ModuleFilesPrefix);
 
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
