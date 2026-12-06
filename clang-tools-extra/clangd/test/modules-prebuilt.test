@@ -9,6 +9,7 @@
 # RUN: sed -e "s|DIR|%/t|g" %t/session.jsonrpc.tmpl > %t/session.jsonrpc
 # RUN: sed -e "s|DIR|%/t|g" %t/Use.modmap.tmpl > %t/Use.modmap
 # RUN: %clang -std=c++20 --precompile %t/A.cppm -o %t/A.pcm
+# RUN: %clang -std=c++20 --precompile %t/B.cppm -o %t/B.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
@@ -22,16 +23,20 @@
 export module A;
 export void printA() {}
 
+#--- B.cppm
+export module B;
+export void printB() {}
+
 #--- Use.cpp
 import A;
 void useA() { printA(); }
 
 #--- UseRsp.cpp
-import A;
-void useAFromResponseFile() { printA(); }
+import B;
+void useBFromResponseFile() { printB(); }
 
 #--- Use.modmap.tmpl
--fmodule-file=A=DIR/A.pcm
+-fmodule-file=B=DIR/B.pcm
 
 #--- compile_commands.json.tmpl
 [
@@ -49,6 +54,11 @@ void useAFromResponseFile() { printA(); }
     "directory": "DIR",
     "command": "CLANG_CC -std=c++20 DIR/A.cppm --precompile -o DIR/A.pcm",
     "file": "DIR/A.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 DIR/B.cppm --precompile -o DIR/B.pcm",
+    "file": "DIR/B.cppm"
   }
 ]
 
