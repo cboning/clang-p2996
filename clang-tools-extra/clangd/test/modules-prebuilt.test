@@ -14,6 +14,8 @@
 # RUN: %clang -std=c++20 --precompile %t/External.cppm -o %t/External.pcm
 # RUN: %clang -std=c++20 --precompile %t/Base.cppm -o %t/Base.pcm
 # RUN: %clang -std=c++20 --precompile %t/Std.cppm -o %t/Std.pcm
+# RUN: %clang -std=c++20 --precompile %t/Stale.cppm -o %t/Stale.pcm
+# RUN: sed -e 's/return 1/return 2/' %t/Stale.h > %t/Stale.h.new && mv %t/Stale.h.new %t/Stale.h
 # RUN: %clang -std=c++20 -fmodule-file=Base=%t/Base.pcm --precompile %t/Layer.cppm -o %t/Layer.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
 
@@ -30,6 +32,9 @@
 # CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
 # CHECK: Parsed prebuilt BMI mapping for std: {{.*}}/Std.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/Std.pcm of module std from command for {{.*}}/UseStd.cpp
+# CHECK: Prebuilt BMI validation found stale input files for {{.*}}/Stale.pcm
+# CHECK: Cannot reuse -fmodule-file mapping for module Stale
+# CHECK: Built module Stale to {{.*}}/Stale.pcm
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
@@ -77,6 +82,19 @@ export int stdFixtureValue() { return 7; }
 import std;
 int useStdFixture() { return stdFixtureValue(); }
 
+#--- Stale.h
+inline int staleHeaderValue() { return 1; }
+
+#--- Stale.cppm
+module;
+#include "Stale.h"
+export module Stale;
+export int staleValue() { return staleHeaderValue(); }
+
+#--- UseStale.cpp
+import Stale;
+int useStale() { return staleValue(); }
+
 #--- Use.modmap.tmpl
 -fmodule-file=B=DIR/B.pcm
 
@@ -119,6 +137,16 @@ int useStdFixture() { return stdFixtureValue(); }
   },
   {
     "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=Stale=DIR/Stale.pcm -std=c++20 -c DIR/UseStale.cpp -o DIR/UseStale.o",
+    "file": "DIR/UseStale.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -c DIR/Stale.cppm --precompile -o DIR/Stale.pcm",
+    "file": "DIR/Stale.cppm"
+  },
+  {
+    "directory": "DIR",
     "command": "CLANG_CC -std=c++20 -c DIR/Base.cppm --precompile -o DIR/Base.pcm",
     "file": "DIR/Base.cppm"
   },
@@ -149,6 +177,10 @@ int useStdFixture() { return stdFixtureValue(); }
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp","languageId":"cpp","version":1,"text":"import std;\nint useStdFixture() { return stdFixtureValue(); }\n"}}}
 ---
 {"jsonrpc":"2.0","id":5,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp","languageId":"cpp","version":1,"text":"import Stale;\nint useStale() { return staleValue(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
