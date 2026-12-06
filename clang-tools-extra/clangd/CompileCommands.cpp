@@ -383,11 +383,6 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   for (auto &Edit : Config::current().CompileFlags.Edits)
     Edit(Cmd);
 
-  // Config edits and command transfer happen after the initial preservation
-  // pass. Log the final state as well, so a later edit that removes module
-  // mappings is distinguishable from an earlier response-file problem.
-  LogModuleDiagnosticArgs("final");
-
   // The system include extractor needs to run:
   //  - AFTER transferCompileCommand(), because the -x flag it adds may be
   //    necessary for the system include extractor to identify the file type
@@ -443,6 +438,10 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
               return resolveDriver(Cmd.front(), FollowSymlink, ClangPath);
             });
   }
+
+  // Log after every command transformation, including config edits, target
+  // injection, and driver resolution.
+  LogModuleDiagnosticArgs("final");
 }
 
 // ArgStripper implementation
