@@ -81,10 +81,10 @@ TEST(CommandMangler, ExpandsModuleMapResponseFile) {
       "clangd", "modmap", FD, ResponsePath));
   {
     llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
-    OS << "-x\\nc++-module\\n"
-          "-fmodule-output=foo.pcm\\n"
-          "-fmodule-file=foo=foo.pcm\\n"
-          "-fmodule-file=bar=bar.pcm\\n";
+    OS << "-x\nc++-module\n"
+          "-fmodule-output=foo.pcm\n"
+          "-fmodule-file=foo=foo.pcm\n"
+          "-fmodule-file=bar=bar.pcm\n";
   }
 
   tooling::CompileCommand Cmd;
