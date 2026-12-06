@@ -18,6 +18,7 @@
 # RUN: sed -e 's/return 1/return 2/' %t/Stale.h > %t/Stale.h.new && mv %t/Stale.h.new %t/Stale.h
 # RUN: %clang -std=c++20 -fmodule-file=Base=%t/Base.pcm --precompile %t/Layer.cppm -o %t/Layer.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
+# RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session-stale.jsonrpc 2>&1 | FileCheck %s --check-prefix=STALE
 
 # CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/Use.cpp
@@ -32,9 +33,10 @@
 # CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
 # CHECK: Parsed prebuilt BMI mapping for std: {{.*}}/Std.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/Std.pcm of module std from command for {{.*}}/UseStd.cpp
-# CHECK: Prebuilt BMI validation found stale input files for {{.*}}/Stale.pcm
-# CHECK: Cannot reuse -fmodule-file mapping for module Stale
-# CHECK: Built module Stale to {{.*}}/Stale.pcm
+# STALE: Parsed prebuilt BMI mapping for Stale: {{.*}}/Stale.pcm
+# STALE: Prebuilt BMI validation found stale input files for {{.*}}/Stale.pcm
+# STALE: Cannot reuse -fmodule-file mapping for module Stale
+# STALE: Built module Stale to {{.*}}/Stale.pcm
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
@@ -179,6 +181,17 @@ int useStale() { return staleValue(); }
 {"jsonrpc":"2.0","id":5,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp"}}}
 ---
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp","languageId":"cpp","version":1,"text":"import Stale;\nint useStale() { return staleValue(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp"}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}
+
+#--- session-stale.jsonrpc
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"clangd","capabilities":{},"trace":"off"}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp","languageId":"cpp","version":1,"text":"import Stale;\\nint useStale() { return staleValue(); }\\n"}}}
 ---
 {"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp"}}}
 ---
