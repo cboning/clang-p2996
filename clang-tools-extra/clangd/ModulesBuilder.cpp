@@ -143,8 +143,8 @@ private:
 };
 
 // ReusablePrerequisiteModules - stands for PrerequisiteModules for which all
-// the required modules are built successfully. All the module files
-// are owned by the modules builder.
+// the required modules are available. Files built by clangd are owned by the
+// builder; prebuilt files remain owned by the build system.
 class ReusablePrerequisiteModules : public PrerequisiteModules {
 public:
   ReusablePrerequisiteModules() = default;
