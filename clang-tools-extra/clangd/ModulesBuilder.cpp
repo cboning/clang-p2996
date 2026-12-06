@@ -223,21 +223,35 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
   // listener.
   Reader.setListener(nullptr);
 
-  if (Reader.ReadAST(ModuleFilePath, serialization::MK_MainFile,
-                     SourceLocation(),
-                     ASTReader::ARR_None) != ASTReader::Success)
+  auto ReadResult = Reader.ReadAST(ModuleFilePath, serialization::MK_MainFile,
+                                   SourceLocation(), ASTReader::ARR_None);
+  if (ReadResult != ASTReader::Success) {
+    log("Prebuilt BMI validation failed for {0}: ASTReader::ReadAST returned "
+        "status {1}",
+        ModuleFilePath, static_cast<unsigned>(ReadResult));
     return false;
+  }
 
   bool UpToDate = true;
   Reader.getModuleManager().visit([&](serialization::ModuleFile &MF) -> bool {
     Reader.visitInputFiles(
         MF, /*IncludeSystem=*/false, /*Complain=*/false,
         [&](const serialization::InputFile &IF, bool isSystem) {
-          if (!IF.getFile() || IF.isOutOfDate())
+          if (!IF.getFile()) {
+            log("Prebuilt BMI {0} references an input file that cannot be "
+                "resolved by clangd's VFS",
+                ModuleFilePath);
             UpToDate = false;
+          } else if (IF.isOutOfDate()) {
+            log("Prebuilt BMI {0} is stale because input file {1} changed",
+                ModuleFilePath, IF.getFile()->getName());
+            UpToDate = false;
+          }
         });
     return !UpToDate;
   });
+  if (UpToDate)
+    log("Prebuilt BMI validation succeeded for {0}", ModuleFilePath);
   return UpToDate;
 }
 
@@ -479,9 +493,22 @@ public:
   std::optional<tooling::CompileCommand>
   getModuleUnitCompileCommand(PathRef File,
                               const CachingProjectModules &MDB) const {
-    if (auto Cmd = MDB.getCompileCommand(File))
+    if (auto Cmd = MDB.getCompileCommand(File)) {
+      log("ModulesBuilder obtained compile command for module unit {0} from "
+          "ProjectModules: directory={1}, filename={2}",
+          File, Cmd->Directory, Cmd->Filename);
       return Cmd;
-    return getCDB().getCompileCommand(File);
+    }
+    auto Cmd = getCDB().getCompileCommand(File);
+    if (Cmd)
+      log("ModulesBuilder obtained compile command for module unit {0} from "
+          "GlobalCompilationDatabase fallback: directory={1}, filename={2}",
+          File, Cmd->Directory, Cmd->Filename);
+    else
+      log("ModulesBuilder could not obtain a compile command for module unit "
+          "{0} from ProjectModules or GlobalCompilationDatabase",
+          File);
+    return Cmd;
   }
 
   /// Try to reuse the BMI for one module from a consumer or producer command.
@@ -504,6 +531,9 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
     StringRef ModuleName, PathRef CommandFile, const ThreadsafeFS &TFS,
     const CachingProjectModules &MDB,
     ReusablePrerequisiteModules &BuiltModuleFiles) {
+  log("Trying to locate prebuilt BMI for module {0} using compile command "
+      "associated with {1}",
+      ModuleName, CommandFile);
   auto Cmd = getModuleUnitCompileCommand(CommandFile, MDB);
   if (!Cmd) {
     log("Cannot recover prebuilt BMI mapping for module {0} from {1}: "
@@ -515,6 +545,22 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
   ParseInputs Inputs;
   Inputs.TFS = &TFS;
   Inputs.CompileCommand = std::move(*Cmd);
+  log("Prebuilt BMI lookup command for module {0}: directory={1}, "
+      "filename={2}, output={3}",
+      ModuleName, Inputs.CompileCommand.Directory,
+      Inputs.CompileCommand.Filename, Inputs.CompileCommand.Output);
+  unsigned ModuleArgCount = 0;
+  for (size_t I = 0; I < Inputs.CompileCommand.CommandLine.size(); ++I) {
+    llvm::StringRef Arg = Inputs.CompileCommand.CommandLine[I];
+    if (Arg.starts_with("-fmodule-file") || Arg.starts_with("@")) {
+      log("Prebuilt BMI lookup argv[{0}] for {1}: {2}", I, CommandFile, Arg);
+      ++ModuleArgCount;
+    }
+  }
+  if (!ModuleArgCount)
+    log("Prebuilt BMI lookup command for {0} contains no -fmodule-file or "
+        "response-file arguments after command mangling",
+        CommandFile);
 
   IgnoreDiagnostics IgnoreDiags;
   auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
@@ -525,11 +571,20 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
     return false;
   }
 
-  auto It = CI->getHeaderSearchOpts().PrebuiltModuleFiles.find(ModuleName);
-  if (It == CI->getHeaderSearchOpts().PrebuiltModuleFiles.end()) {
-    log("No -fmodule-file mapping for required module {0} in compile command "
-        "for {1}; clangd will try another command or build the module",
-        ModuleName, CommandFile);
+  const auto &PrebuiltModuleFiles =
+      CI->getHeaderSearchOpts().PrebuiltModuleFiles;
+  log("CompilerInvocation parsed {0} prebuilt BMI mapping(s) from command "
+      "for {1}",
+      PrebuiltModuleFiles.size(), CommandFile);
+  for (const auto &[MappedModuleName, MappedModuleFile] : PrebuiltModuleFiles)
+    log("Parsed prebuilt BMI mapping for {0}: {1}", MappedModuleName,
+        MappedModuleFile);
+
+  auto It = PrebuiltModuleFiles.find(ModuleName);
+  if (It == PrebuiltModuleFiles.end()) {
+    log("No exact -fmodule-file mapping for required module {0} in command "
+        "for {1}; parsed mapping count is {2}",
+        ModuleName, CommandFile, PrebuiltModuleFiles.size());
     return false;
   }
 
@@ -545,6 +600,8 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
 
   // The caller visits modules in dependency order, so already accepted or
   // rebuilt prerequisites are available while validating this BMI.
+  log("Resolved prebuilt BMI path for module {0}: {1}", ModuleName,
+      AbsoluteModuleFilePath);
   if (!llvm::sys::fs::exists(AbsoluteModuleFilePath)) {
     log("Cannot reuse -fmodule-file mapping for module {0} from {1}: "
         "BMI does not exist at {2}",
@@ -552,6 +609,8 @@ bool ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFile(
     return false;
   }
 
+  log("Checking whether prebuilt BMI for module {0} is up to date: {1}",
+      ModuleName, AbsoluteModuleFilePath);
   if (!IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
                             TFS.view(std::nullopt))) {
     log("Cannot reuse -fmodule-file mapping for module {0} from {1}: "
