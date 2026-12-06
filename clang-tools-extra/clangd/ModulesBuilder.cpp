@@ -446,10 +446,15 @@ llvm::SmallVector<std::string> getAllRequiredModules(PathRef RequiredSource,
   auto VisitDeps = [&](StringRef ModuleName, auto Visitor) -> void {
     ModuleNamesSet.insert(ModuleName);
 
-    for (StringRef RequiredModuleName : MDB.getRequiredModules(
-             MDB.getSourceForModuleName(ModuleName, RequiredSource)))
-      if (ModuleNamesSet.insert(RequiredModuleName).second)
-        Visitor(RequiredModuleName, Visitor);
+    std::string ModuleSource =
+        MDB.getSourceForModuleName(ModuleName, RequiredSource);
+    // Third-party modules may have no source file in the project. Their BMI
+    // can still be supplied by the consuming compile command.
+    if (!ModuleSource.empty())
+      for (StringRef RequiredModuleName :
+           MDB.getRequiredModules(ModuleSource))
+        if (ModuleNamesSet.insert(RequiredModuleName).second)
+          Visitor(RequiredModuleName, Visitor);
 
     ModuleNames.push_back(ModuleName.str());
   };
