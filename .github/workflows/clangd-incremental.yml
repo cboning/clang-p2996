@@ -52,19 +52,10 @@ jobs:
             -DCLANGD_BUILD_XPC=OFF \
             -DCLANGD_ENABLE_REMOTE=OFF
 
-      - name: Build clangd unit tests incrementally
-        run: cmake --build build --target ClangdTests --parallel 2
-
-      - name: Run module and compile-command tests
-        run: |
-          TEST_BIN="$(find build -type f -name ClangdTests -perm -111 -print -quit)"
-          if [ -z "$TEST_BIN" ]; then
-            echo "::error::ClangdTests executable was not produced"
-            find build -type f -iname '*clangd*test*' -print | head -100
-            exit 1
-          fi
-          echo "Running $TEST_BIN"
-          "$TEST_BIN" --gtest_filter='PrerequisiteModulesTests.*:CommandMangler.*'
+      # check-clangd runs both clangd's unit tests and its lit regression suite.
+      # This includes modules-prebuilt.test, which verifies actual BMI reuse.
+      - name: Build and run clangd tests incrementally
+        run: cmake --build build --target check-clangd --parallel 2
 
       - name: Show compiler cache statistics
         if: always()
