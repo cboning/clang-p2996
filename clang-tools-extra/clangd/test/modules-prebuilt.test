@@ -13,6 +13,7 @@
 # RUN: %clang -std=c++20 --precompile %t/B.cppm -o %t/B.pcm
 # RUN: %clang -std=c++20 --precompile %t/External.cppm -o %t/External.pcm
 # RUN: %clang -std=c++20 --precompile %t/Base.cppm -o %t/Base.pcm
+# RUN: %clang -std=c++20 --precompile %t/Std.cppm -o %t/Std.pcm
 # RUN: %clang -std=c++20 -fmodule-file=Base=%t/Base.pcm --precompile %t/Layer.cppm -o %t/Layer.pcm
 # RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | FileCheck %s
 
@@ -27,6 +28,8 @@
 # CHECK: Reusing prebuilt module file {{.*}}/Base.pcm of module Base from command for {{.*}}/UseLayer.cpp
 # CHECK: Parsed prebuilt BMI mapping for Layer: {{.*}}/Layer.pcm
 # CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
+# CHECK: Parsed prebuilt BMI mapping for std: {{.*}}/Std.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Std.pcm of module std from command for {{.*}}/UseStd.cpp
 # CHECK-NOT: clangd will supplement it by building the module from
 
 #--- A.cppm
@@ -66,6 +69,14 @@ export int layerValue() { return baseValue() + 1; }
 import Layer;
 int useLayer() { return layerValue(); }
 
+#--- Std.cppm
+export module std;
+export int stdFixtureValue() { return 7; }
+
+#--- UseStd.cpp
+import std;
+int useStdFixture() { return stdFixtureValue(); }
+
 #--- Use.modmap.tmpl
 -fmodule-file=B=DIR/B.pcm
 
@@ -103,6 +114,11 @@ int useLayer() { return layerValue(); }
   },
   {
     "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=std=DIR/Std.pcm -std=c++20 -c DIR/UseStd.cpp -o DIR/UseStd.o",
+    "file": "DIR/UseStd.cpp"
+  },
+  {
+    "directory": "DIR",
     "command": "CLANG_CC -std=c++20 -c DIR/Base.cppm --precompile -o DIR/Base.pcm",
     "file": "DIR/Base.cppm"
   },
@@ -129,6 +145,10 @@ int useLayer() { return layerValue(); }
 {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp","languageId":"cpp","version":1,"text":"import Layer;\\nint useLayer() { return layerValue(); }\\n"}}}
 ---
 {"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp","languageId":"cpp","version":1,"text":"import std;\\nint useStdFixture() { return stdFixtureValue(); }\\n"}}}
+---
+{"jsonrpc":"2.0","id":5,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp"}}}
 ---
 {"jsonrpc":"2.0","id":1,"method":"shutdown"}
 ---
