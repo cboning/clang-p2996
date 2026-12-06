@@ -77,14 +77,39 @@ public:
   std::optional<tooling::CompileCommand>
   getCompileCommand(PathRef FilePath,
                     const ProjectModules::CommandMangler &Mangler) const {
-    if (!CDB)
+    if (!CDB) {
+      log("ProjectModules cannot get compile command for {0}: no underlying "
+          "compilation database",
+          FilePath);
       return std::nullopt;
+    }
     auto Candidates = CDB->getCompileCommands(FilePath);
-    if (Candidates.empty())
+    if (Candidates.empty()) {
+      log("ProjectModules cannot get compile command for {0}: compilation "
+          "database returned no candidates",
+          FilePath);
       return std::nullopt;
+    }
     tooling::CompileCommand Cmd = std::move(Candidates.front());
+    log("ProjectModules got compile command for {0}: directory={1}, "
+        "filename={2}, candidates={3}, command mangler configured={4}",
+        FilePath, Cmd.Directory, Cmd.Filename, Candidates.size(),
+        static_cast<bool>(Mangler));
     if (Mangler)
       Mangler(Cmd, FilePath);
+    unsigned ModuleMappingArgs = 0;
+    for (size_t I = 0; I < Cmd.CommandLine.size(); ++I) {
+      llvm::StringRef Arg = Cmd.CommandLine[I];
+      if (Arg.starts_with("-fmodule-file") || Arg.starts_with("@")) {
+        log("ProjectModules command after mangling for {0}, argv[{1}]: {2}",
+            FilePath, I, Arg);
+        ++ModuleMappingArgs;
+      }
+    }
+    if (!ModuleMappingArgs)
+      log("ProjectModules command for {0} has no module mapping or response "
+          "file after mangling",
+          FilePath);
     return Cmd;
   }
 
