@@ -239,9 +239,13 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
                      serialization::MK_MainFile, SourceLocation(),
                      ASTReader::ARR_OutOfDate);
   if (ReadResult != ASTReader::Success) {
-    log("Prebuilt BMI validation failed for {0}: ASTReader::ReadAST returned "
-        "status {1}",
-        ModuleFilePath, static_cast<unsigned>(ReadResult));
+    if (ReadResult == ASTReader::OutOfDate)
+      log("Prebuilt BMI validation found stale input files for {0}",
+          ModuleFilePath);
+    else
+      log("Prebuilt BMI validation failed for {0}: ASTReader::ReadAST returned "
+          "status {1}",
+          ModuleFilePath, static_cast<unsigned>(ReadResult));
     return false;
   }
 
