@@ -14,6 +14,7 @@
 #include "clang/Serialization/ASTReader.h"
 #include "clang/Serialization/ModuleCache.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/Path.h"
 #include <queue>
 
 namespace clang {
@@ -96,8 +97,10 @@ public:
 };
 
 struct ModuleFile {
-  ModuleFile(StringRef ModuleName, PathRef ModuleFilePath)
-      : ModuleName(ModuleName.str()), ModuleFilePath(ModuleFilePath.str()) {}
+  ModuleFile(StringRef ModuleName, PathRef ModuleFilePath,
+             bool RemoveOnDestruction = true)
+      : ModuleName(ModuleName.str()), ModuleFilePath(ModuleFilePath.str()),
+        RemoveOnDestruction(RemoveOnDestruction) {}
 
   ModuleFile() = delete;
 
@@ -107,9 +110,11 @@ struct ModuleFile {
   // The move constructor is needed for llvm::SmallVector.
   ModuleFile(ModuleFile &&Other)
       : ModuleName(std::move(Other.ModuleName)),
-        ModuleFilePath(std::move(Other.ModuleFilePath)) {
+        ModuleFilePath(std::move(Other.ModuleFilePath)),
+        RemoveOnDestruction(Other.RemoveOnDestruction) {
     Other.ModuleName.clear();
     Other.ModuleFilePath.clear();
+    Other.RemoveOnDestruction = false;
   }
 
   ModuleFile &operator=(ModuleFile &&Other) {
@@ -122,7 +127,7 @@ struct ModuleFile {
   }
 
   ~ModuleFile() {
-    if (!ModuleFilePath.empty())
+    if (RemoveOnDestruction && !ModuleFilePath.empty())
       llvm::sys::fs::remove(ModuleFilePath);
   }
 
@@ -133,6 +138,8 @@ struct ModuleFile {
 private:
   std::string ModuleName;
   std::string ModuleFilePath;
+  // Prebuilt module files belong to the build system, not clangd.
+  bool RemoveOnDestruction;
 };
 
 // ReusablePrerequisiteModules - stands for PrerequisiteModules for which all
@@ -462,6 +469,11 @@ public:
   }
   const GlobalCompilationDatabase &getCDB() const { return Cache.getCDB(); }
 
+  /// Try to reuse module files already provided by the compilation command.
+  void getPrebuiltModuleFiles(PathRef ModuleUnitFileName,
+                              const ThreadsafeFS &TFS,
+                              ReusablePrerequisiteModules &BuiltModuleFiles);
+
   llvm::Error
   getOrBuildModuleFile(PathRef RequiredSource, StringRef ModuleName,
                        const ThreadsafeFS &TFS, CachingProjectModules &MDB,
@@ -471,6 +483,49 @@ private:
   ModuleFileCache Cache;
   ModuleNameToSourceCache ProjectModulesCache;
 };
+
+void ModulesBuilder::ModulesBuilderImpl::getPrebuiltModuleFiles(
+    PathRef ModuleUnitFileName, const ThreadsafeFS &TFS,
+    ReusablePrerequisiteModules &BuiltModuleFiles) {
+  auto Cmd = getCDB().getCompileCommand(ModuleUnitFileName);
+  if (!Cmd)
+    return;
+
+  ParseInputs Inputs;
+  Inputs.TFS = &TFS;
+  Inputs.CompileCommand = std::move(*Cmd);
+
+  IgnoreDiagnostics IgnoreDiags;
+  auto CI = buildCompilerInvocation(Inputs, IgnoreDiags);
+  if (!CI)
+    return;
+
+  // Reuse only BMIs whose recorded inputs are still up to date. Relative
+  // paths in -fmodule-file= are relative to the producer's compilation
+  // directory, not clangd's current working directory.
+  for (const auto &[PrebuiltModuleName, ModuleFilePath] :
+       CI->getHeaderSearchOpts().PrebuiltModuleFiles) {
+    if (BuiltModuleFiles.isModuleUnitBuilt(PrebuiltModuleName))
+      continue;
+
+    llvm::SmallString<256> AbsoluteModuleFilePath;
+    if (llvm::sys::path::is_relative(ModuleFilePath)) {
+      AbsoluteModuleFilePath = Inputs.CompileCommand.Directory;
+      llvm::sys::path::append(AbsoluteModuleFilePath, ModuleFilePath);
+    } else {
+      AbsoluteModuleFilePath = ModuleFilePath;
+    }
+
+    if (IsModuleFileUpToDate(AbsoluteModuleFilePath, BuiltModuleFiles,
+                             TFS.view(std::nullopt))) {
+      log("Reusing prebuilt module file {0} of module {1} for {2}",
+          AbsoluteModuleFilePath, PrebuiltModuleName, ModuleUnitFileName);
+      BuiltModuleFiles.addModuleFile(std::make_shared<const ModuleFile>(
+          PrebuiltModuleName, AbsoluteModuleFilePath,
+          /*RemoveOnDestruction=*/false));
+    }
+  }
+}
 
 llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
     PathRef RequiredSource, StringRef ModuleName, const ThreadsafeFS &TFS,
@@ -490,6 +545,10 @@ llvm::Error ModulesBuilder::ModulesBuilderImpl::getOrBuildModuleFile(
   if (ModuleUnitFileName.empty())
     return llvm::createStringError(
         llvm::formatv("Don't get the module unit for module {0}", ModuleName));
+
+  // First reuse valid BMIs supplied by the module unit's compile command.
+  // This avoids rebuilding modules already produced by the build system.
+  getPrebuiltModuleFiles(ModuleUnitFileName, TFS, BuiltModuleFiles);
 
   // Get Required modules in topological order.
   auto ReqModuleNames = getAllRequiredModules(RequiredSource, MDB, ModuleName);
