@@ -22,6 +22,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/TargetSelect.h"
 
 #include "gmock/gmock.h"
@@ -71,6 +72,37 @@ TEST(CommandMangler, PreservesModuleFileMappings) {
               Contains("-fmodule-file=foo=foo.pcm"));
   EXPECT_THAT(Cmd.CommandLine,
               Contains("-fmodule-file=bar=bar.pcm"));
+}
+
+TEST(CommandMangler, ExpandsModuleMapResponseFile) {
+  int FD = -1;
+  llvm::SmallString<128> ResponsePath;
+  ASSERT_FALSE(llvm::sys::fs::createTemporaryFile(
+      "clangd", "modmap", FD, ResponsePath));
+  {
+    llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
+    OS << "-x\\nc++-module\\n"
+          "-fmodule-output=foo.pcm\\n"
+          "-fmodule-file=foo=foo.pcm\\n"
+          "-fmodule-file=bar=bar.pcm\\n";
+  }
+
+  tooling::CompileCommand Cmd;
+  Cmd.Directory = llvm::sys::path::parent_path(ResponsePath).str();
+  Cmd.CommandLine = {"clang++",
+                     "@" + llvm::sys::path::filename(ResponsePath).str(),
+                     "foo.cppm"};
+  const auto Mangler = CommandMangler::forTests();
+  Mangler(Cmd, "foo.cppm");
+
+  EXPECT_THAT(Cmd.CommandLine, Contains("-x"));
+  EXPECT_THAT(Cmd.CommandLine, Contains("c++-module"));
+  EXPECT_THAT(Cmd.CommandLine, Contains("-fmodule-output=foo.pcm"));
+  EXPECT_THAT(Cmd.CommandLine, Contains("-fmodule-file=foo=foo.pcm"));
+  EXPECT_THAT(Cmd.CommandLine, Contains("-fmodule-file=bar=bar.pcm"));
+  EXPECT_THAT(Cmd.CommandLine,
+              Not(Contains("@" + llvm::sys::path::filename(ResponsePath).str())));
+  llvm::sys::fs::remove(ResponsePath);
 }
 
 TEST(CommandMangler, FilenameMismatch) {
