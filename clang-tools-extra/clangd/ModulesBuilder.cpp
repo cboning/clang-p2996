@@ -235,8 +235,7 @@ bool IsModuleFileUpToDate(PathRef ModuleFilePath,
   // Treat stale input files as an expected validation result. This lets the
   // caller reject the BMI without conflating staleness with a malformed file.
   auto ReadResult =
-      Reader.ReadAST(ModuleFileName::makeExplicit(ModuleFilePath),
-                     serialization::MK_MainFile, SourceLocation(),
+      Reader.ReadAST(ModuleFilePath, serialization::MK_MainFile, SourceLocation(),
                      ASTReader::ARR_OutOfDate);
   if (ReadResult != ASTReader::Success) {
     if (ReadResult == ASTReader::OutOfDate)
