@@ -22,12 +22,14 @@
 #include "llvm/Option/ArgList.h"
 #include "llvm/Option/Option.h"
 #include "llvm/Support/Allocator.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include <iterator>
 #include <optional>
 #include <string>
@@ -199,6 +201,78 @@ CommandMangler CommandMangler::forTests() { return CommandMangler(); }
 void CommandMangler::operator()(tooling::CompileCommand &Command,
                                 llvm::StringRef File) const {
   std::vector<std::string> &Cmd = Command.CommandLine;
+
+  // Expand response files before parsing or stripping arguments. In
+  // particular, CMake may put C++ module options (-x, -fmodule-output and
+  // -fmodule-file) in a .modmap response file. The compilation database
+  // normally expands these, but commands can also reach the mangler through
+  // other database paths (or overlays) without having been expanded.
+#ifdef _WIN32
+  auto Tokenizer = llvm::cl::TokenizeWindowsCommandLine;
+#else
+  auto Tokenizer = llvm::cl::TokenizeGNUCommandLine;
+#endif
+  auto IsModuleDiagnosticArg = [](llvm::StringRef Arg) {
+    return Arg.starts_with("@") || Arg == "-x" ||
+           Arg.starts_with("-fmodule-file") ||
+           Arg.starts_with("-fmodule-output");
+  };
+  auto LogModuleDiagnosticArgs = [&](llvm::StringRef Stage) {
+    for (size_t I = 0; I < Cmd.size(); ++I)
+      if (IsModuleDiagnosticArg(Cmd[I]))
+        log("CommandMangler {0} argv[{1}] for {2}: {3}", Stage, I, File,
+            Cmd[I]);
+  };
+
+  unsigned ResponseFileCount = 0;
+  for (const auto &Arg : Cmd)
+    if (llvm::StringRef(Arg).starts_with("@"))
+      ++ResponseFileCount;
+
+  // Record the command as received from the compilation database. This
+  // distinguishes a missing .modmap from a response-file expansion failure.
+  LogModuleDiagnosticArgs("input");
+
+  auto FS = llvm::vfs::getRealFileSystem();
+  tooling::addExpandedResponseFiles(Cmd, Command.Directory, Tokenizer, *FS);
+  if (ResponseFileCount)
+    log("CommandMangler expanded {0} response file(s) for {1}",
+        ResponseFileCount, File);
+  LogModuleDiagnosticArgs("after response-file expansion");
+
+  // The driver option parser may classify module mappings as input arguments
+  // on some toolchain configurations, and the input-stripping pass below
+  // would otherwise remove them from clangd's adjusted command.
+  llvm::SmallVector<std::string, 8> ModuleFileArgs;
+  // Keep the original argv indices as well: the driver option parser may
+  // misclassify a -fmodule-file argument as OPT_INPUT. Such an argument must
+  // be stripped from the command like other inputs, but it must not be used
+  // to select TransferFrom (the .pcm suffix is not the source file's language).
+  llvm::SmallVector<unsigned, 8> ModuleFileArgIndices;
+  for (size_t I = 0; I < Cmd.size(); ++I) {
+    llvm::StringRef Arg = Cmd[I];
+    if (Arg.starts_with("-fmodule-file=")) {
+      ModuleFileArgs.push_back(Cmd[I]);
+      ModuleFileArgIndices.push_back(I - 1);
+      log("CommandMangler received module mapping for {0}: {1}", File, Arg);
+    } else if (Arg == "-fmodule-file" && I + 1 < Cmd.size()) {
+      // Also preserve the separate-argument spelling, if accepted by the
+      // driver version used to produce this compilation database.
+      ModuleFileArgs.push_back(Cmd[I]);
+      ModuleFileArgIndices.push_back(I - 1);
+      ModuleFileArgs.push_back(Cmd[++I]);
+      ModuleFileArgIndices.push_back(I - 1);
+      log("CommandMangler received separate module mapping for {0}: {1} {2}",
+          File, Arg, ModuleFileArgs.back());
+    }
+  }
+  log("CommandMangler captured {0} -fmodule-file argument token(s) for {1}",
+      ModuleFileArgs.size(), File);
+  if (ModuleFileArgs.empty() && ResponseFileCount)
+    log("CommandMangler found no -fmodule-file mapping after expanding "
+        "response files for {0}",
+        File);
+
   trace::Span S("AdjustCompileFlags");
   // Most of the modifications below assumes the Cmd starts with a driver name.
   // We might consider injecting a generic driver name like "cc" or "c++", but
@@ -263,8 +337,18 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   // following steps apply in more cases (like setting -x, which only affects
   // inputs that come after it).
   for (auto *Input : ArgList.filtered(driver::options::OPT_INPUT)) {
-    SawInput(Input->getValue(0));
-    IndicesToDrop.push_back(Input->getIndex());
+    unsigned Index = Input->getIndex();
+    if (llvm::is_contained(ModuleFileArgIndices, Index)) {
+      // A module mapping can look like an input because its value ends in
+      // .pcm. Do not let it trigger transferCompileCommand(): it is an option,
+      // not the source file whose language mode should be transferred.
+      log("CommandMangler excludes module mapping argv[{0}] from source "
+          "language detection for {1}",
+          Index, File);
+    } else {
+      SawInput(Input->getValue(0));
+    }
+    IndicesToDrop.push_back(Index);
   }
   // Anything after `--` is also treated as input, drop them as well.
   if (auto *DashDash =
@@ -279,12 +363,33 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     // +1 to account for the executable name in Cmd[0] that
     // doesn't exist in ArgList.
     Cmd.erase(Cmd.begin() + Idx + 1);
+
+  // Keep module name -> BMI mappings even if they were mistaken for input
+  // arguments by the option parser. They must remain before the `--`
+  // separator so the driver applies them to the requested source file.
+  unsigned RestoredModuleFileArgs = 0;
+  for (const auto &Arg : ModuleFileArgs) {
+    if (!llvm::is_contained(Cmd, Arg)) {
+      Cmd.push_back(Arg);
+      ++RestoredModuleFileArgs;
+    }
+  }
+  if (RestoredModuleFileArgs)
+    log("Restored {0} -fmodule-file argument token(s) removed while adjusting "
+        "the compile command for {1}",
+        RestoredModuleFileArgs, File);
+  for (const auto &Arg : Cmd)
+    if (llvm::StringRef(Arg).starts_with("-fmodule-file"))
+      log("CommandMangler output module argument for {0}: {1}", File, Arg);
+
   // All the inputs are stripped, append the name for the requested file. Rest
   // of the modifications should respect `--`.
   Cmd.push_back("--");
   Cmd.push_back(File.str());
 
   if (TransferFrom) {
+    log("CommandMangler transferring compile command from {0} to {1}",
+        *TransferFrom, File);
     tooling::CompileCommand TransferCmd;
     TransferCmd.Filename = std::move(*TransferFrom);
     TransferCmd.CommandLine = std::move(Cmd);
@@ -293,10 +398,20 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
     assert(Cmd.size() >= 2 && Cmd.back() == File &&
            Cmd[Cmd.size() - 2] == "--" &&
            "TransferCommand should produce a command ending in -- filename");
+    LogModuleDiagnosticArgs("after transferCompileCommand");
   }
 
-  for (auto &Edit : Config::current().CompileFlags.Edits)
+  unsigned CompileFlagsEditIndex = 0;
+  for (auto &Edit : Config::current().CompileFlags.Edits) {
     Edit(Cmd);
+    log("CommandMangler after CompileFlags.Edit[{0}] for {1}: module mappings {2}",
+        CompileFlagsEditIndex++, File,
+        llvm::count_if(Cmd, [](llvm::StringRef Arg) {
+          return Arg.starts_with("-fmodule-file");
+        }));
+    LogModuleDiagnosticArgs("after CompileFlags.Edit");
+  }
+  LogModuleDiagnosticArgs("before SystemIncludeExtractor");
 
   // The system include extractor needs to run:
   //  - AFTER transferCompileCommand(), because the -x flag it adds may be
@@ -309,9 +424,11 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   //    e.g. changing gcc to /path/to/clang/bin/gcc
   if (SystemIncludeExtractor) {
     SystemIncludeExtractor(Command, File);
+    LogModuleDiagnosticArgs("after SystemIncludeExtractor");
   }
 
   tooling::addTargetAndModeForProgramName(Cmd, Cmd.front());
+  LogModuleDiagnosticArgs("after addTargetAndModeForProgramName");
 
   // Check whether the flag exists in the command.
   auto HasExact = [&](llvm::StringRef Flag) {
@@ -327,6 +444,7 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
   llvm::erase_if(Cmd, [](llvm::StringRef Elem) {
     return Elem.starts_with("--save-temps") || Elem.starts_with("-save-temps");
   });
+  LogModuleDiagnosticArgs("after save-temps removal");
 
   std::vector<std::string> ToAppend;
   if (ResourceDir && !HasExact("-resource-dir") && !HasPrefix("-resource-dir="))
@@ -353,6 +471,10 @@ void CommandMangler::operator()(tooling::CompileCommand &Command,
               return resolveDriver(Cmd.front(), FollowSymlink, ClangPath);
             });
   }
+
+  // Log after every command transformation, including config edits, target
+  // injection, and driver resolution.
+  LogModuleDiagnosticArgs("final");
 }
 
 // ArgStripper implementation
@@ -591,7 +713,12 @@ void ArgStripper::process(std::vector<std::string> &Args) const {
   bool WasXclang = false;
   while (Read < Args.size()) {
     unsigned ArgCount = 0;
-    if (matchingRule(Args[Read], CurrentMode, ArgCount)) {
+    if (const Rule *MatchedRule =
+            matchingRule(Args[Read], CurrentMode, ArgCount)) {
+      log("ArgStripper removing compile argument '{0}' using rule '{1}' "
+          "(mode={2}, consumed={3})",
+          Args[Read], MatchedRule->Text, static_cast<unsigned>(CurrentMode),
+          ArgCount);
       // Delete it and its args.
       if (WasXclang) {
         assert(Write > 0);

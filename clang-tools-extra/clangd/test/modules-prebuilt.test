@@ -1,0 +1,197 @@
+# Verify clangd reuses project-provided explicit module-name -> BMI mappings,
+# both directly on the command line and inside a CMake-style response file.
+# The Layer BMI is itself built against Base, exercising a transitive PCM dependency.
+#
+# RUN: rm -rf %t
+# RUN: mkdir -p %t
+# RUN: split-file %s %t
+# RUN: sed -e "s|DIR|%/t|g" %t/compile_commands.json.tmpl > %t/compile_commands.json.tmp
+# RUN: sed -e "s|CLANG_CC|%clang|g" %t/compile_commands.json.tmp > %t/compile_commands.json
+# RUN: sed -e "s|DIR|%/t|g" %t/session.jsonrpc.tmpl > %t/session.jsonrpc
+# RUN: sed -e "s|DIR|%/t|g" %t/session-stale.jsonrpc.tmpl > %t/session-stale.jsonrpc
+# RUN: sed -e "s|DIR|%/t|g" %t/Use.modmap.tmpl > %t/Use.modmap
+# RUN: %clang -std=c++20 --precompile %t/A.cppm -o %t/A.pcm
+# RUN: %clang -std=c++20 --precompile %t/B.cppm -o %t/B.pcm
+# RUN: %clang -std=c++20 --precompile %t/External.cppm -o %t/External.pcm
+# RUN: %clang -std=c++20 --precompile %t/Base.cppm -o %t/Base.pcm
+# RUN: %clang -std=c++20 --precompile %t/Std.cppm -o %t/Std.pcm
+# RUN: %clang -std=c++20 --precompile %t/Stale.cppm -o %t/Stale.pcm
+# RUN: sed -e 's/return 1/return 2/' %t/Stale.h > %t/Stale.h.new && mv %t/Stale.h.new %t/Stale.h
+# RUN: %clang -std=c++20 -fmodule-file=Base=%t/Base.pcm --precompile %t/Layer.cppm -o %t/Layer.pcm
+# RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session.jsonrpc 2>&1 | tee %t/session.log | FileCheck %s || (cat %t/session.log && false)
+# RUN: clangd -log=verbose -experimental-modules-support -lit-test < %t/session-stale.jsonrpc 2>&1 | tee %t/session-stale.log | FileCheck %s --check-prefix=STALE || (cat %t/session-stale.log && false)
+
+# CHECK: Parsed prebuilt BMI mapping for A: {{.*}}/A.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/A.pcm of module A from command for {{.*}}/Use.cpp
+# CHECK: CommandMangler received module mapping for {{.*}}/UseRsp.cpp: -fmodule-file=B={{.*}}/B.pcm
+# CHECK: Parsed prebuilt BMI mapping for B: {{.*}}/B.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/B.pcm of module B from command for {{.*}}/UseRsp.cpp
+# CHECK: Parsed prebuilt BMI mapping for ThirdParty: {{.*}}/External.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/External.pcm of module ThirdParty from command for {{.*}}/UseExternal.cpp
+# CHECK: Parsed prebuilt BMI mapping for Base: {{.*}}/Base.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Base.pcm of module Base from command for {{.*}}/UseLayer.cpp
+# CHECK: Parsed prebuilt BMI mapping for Layer: {{.*}}/Layer.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Layer.pcm of module Layer from command for {{.*}}/UseLayer.cpp
+# CHECK: Parsed prebuilt BMI mapping for std: {{.*}}/Std.pcm
+# CHECK: Reusing prebuilt module file {{.*}}/Std.pcm of module std from command for {{.*}}/UseStd.cpp
+# STALE: Parsed prebuilt BMI mapping for Stale: {{.*}}/Stale.pcm
+# STALE: Prebuilt BMI validation found stale input files for {{.*}}/Stale.pcm
+# STALE: Cannot reuse -fmodule-file mapping for module Stale
+# STALE: Built module Stale to {{.*}}/Stale.pcm
+# CHECK-NOT: clangd will supplement it by building the module from
+
+#--- A.cppm
+export module A;
+export void printA() {}
+
+#--- B.cppm
+export module B;
+export void printB() {}
+
+#--- Use.cpp
+import A;
+void useA() { printA(); }
+
+#--- UseRsp.cpp
+import B;
+void useBFromResponseFile() { printB(); }
+
+#--- External.cppm
+export module ThirdParty;
+export void printExternal() {}
+
+#--- UseExternal.cpp
+import ThirdParty;
+void useExternal() { printExternal(); }
+
+#--- Base.cppm
+export module Base;
+export int baseValue() { return 42; }
+
+#--- Layer.cppm
+export module Layer;
+import Base;
+export int layerValue() { return baseValue() + 1; }
+
+#--- UseLayer.cpp
+import Layer;
+int useLayer() { return layerValue(); }
+
+#--- Std.cppm
+export module std;
+export int stdFixtureValue() { return 7; }
+
+#--- UseStd.cpp
+import std;
+int useStdFixture() { return stdFixtureValue(); }
+
+#--- Stale.h
+inline int staleHeaderValue() { return 1; }
+
+#--- Stale.cppm
+module;
+#include "Stale.h"
+export module Stale;
+export int staleValue() { return staleHeaderValue(); }
+
+#--- UseStale.cpp
+import Stale;
+int useStale() { return staleValue(); }
+
+#--- Use.modmap.tmpl
+-fmodule-file=B=DIR/B.pcm
+
+#--- compile_commands.json.tmpl
+[
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=A=DIR/A.pcm -std=c++20 -c DIR/Use.cpp -o DIR/Use.o",
+    "file": "DIR/Use.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC @DIR/Use.modmap -std=c++20 -c DIR/UseRsp.cpp -o DIR/UseRsp.o",
+    "file": "DIR/UseRsp.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 DIR/A.cppm --precompile -o DIR/A.pcm",
+    "file": "DIR/A.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 DIR/B.cppm --precompile -o DIR/B.pcm",
+    "file": "DIR/B.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=ThirdParty=DIR/External.pcm -std=c++20 -c DIR/UseExternal.cpp -o DIR/UseExternal.o",
+    "file": "DIR/UseExternal.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=Layer=DIR/Layer.pcm -fmodule-file=Base=DIR/Base.pcm -std=c++20 -c DIR/UseLayer.cpp -o DIR/UseLayer.o",
+    "file": "DIR/UseLayer.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=std=DIR/Std.pcm -std=c++20 -c DIR/UseStd.cpp -o DIR/UseStd.o",
+    "file": "DIR/UseStd.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -fmodule-file=Stale=DIR/Stale.pcm -std=c++20 -c DIR/UseStale.cpp -o DIR/UseStale.o",
+    "file": "DIR/UseStale.cpp"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -c DIR/Stale.cppm --precompile -o DIR/Stale.pcm",
+    "file": "DIR/Stale.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -c DIR/Base.cppm --precompile -o DIR/Base.pcm",
+    "file": "DIR/Base.cppm"
+  },
+  {
+    "directory": "DIR",
+    "command": "CLANG_CC -std=c++20 -fmodule-file=Base=DIR/Base.pcm -c DIR/Layer.cppm --precompile -o DIR/Layer.pcm",
+    "file": "DIR/Layer.cppm"
+  }
+]
+
+#--- session.jsonrpc.tmpl
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"clangd","capabilities":{},"trace":"off"}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/Use.cpp","languageId":"cpp","version":1,"text":"import A;\nvoid useA() { printA(); }\n"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp","languageId":"cpp","version":1,"text":"import B;\nvoid useBFromResponseFile() { printB(); }\n"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseExternal.cpp","languageId":"cpp","version":1,"text":"import ThirdParty;\nvoid useExternal() { printExternal(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseRsp.cpp"}}}
+---
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseExternal.cpp"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp","languageId":"cpp","version":1,"text":"import Layer;\nint useLayer() { return layerValue(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseLayer.cpp"}}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp","languageId":"cpp","version":1,"text":"import std;\nint useStdFixture() { return stdFixtureValue(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":5,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStd.cpp"}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}
+
+#--- session-stale.jsonrpc.tmpl
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":123,"rootPath":"clangd","capabilities":{},"trace":"off"}}
+---
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp","languageId":"cpp","version":1,"text":"import Stale;\nint useStale() { return staleValue(); }\n"}}}
+---
+{"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file://DIR/UseStale.cpp"}}}
+---
+{"jsonrpc":"2.0","id":1,"method":"shutdown"}
+---
+{"jsonrpc":"2.0","method":"exit"}

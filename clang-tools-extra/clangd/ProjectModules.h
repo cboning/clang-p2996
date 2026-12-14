@@ -15,6 +15,7 @@
 #include "clang/Tooling/CompilationDatabase.h"
 
 #include <memory>
+#include <optional>
 
 namespace clang {
 namespace clangd {
@@ -45,6 +46,13 @@ public:
   virtual std::string getModuleNameForSource(PathRef File) = 0;
   virtual std::string getSourceForModuleName(llvm::StringRef ModuleName,
                                              PathRef RequiredSrcFile) = 0;
+
+  /// Returns a compile command for a module source from this project's
+  /// compilation database, with any configured CommandMangler applied.
+  virtual std::optional<tooling::CompileCommand>
+  getCompileCommand(PathRef File) const {
+    return std::nullopt;
+  }
 
   virtual void setCommandMangler(CommandMangler Mangler) {}
 
