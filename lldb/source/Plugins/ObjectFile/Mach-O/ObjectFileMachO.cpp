@@ -2121,14 +2121,43 @@ struct TrieEntryWithOffset {
   }
 };
 
-static bool ParseTrieEntries(DataExtractor &data, lldb::offset_t offset,
-                             const bool is_arm, addr_t text_seg_base_addr,
-                             std::vector<llvm::StringRef> &nameSlices,
-                             std::set<lldb::addr_t> &resolver_addresses,
-                             std::vector<TrieEntryWithOffset> &reexports,
-                             std::vector<TrieEntryWithOffset> &ext_symbols) {
-  if (!data.ValidOffset(offset))
-    return true;
+static bool ParseTrieEntries(
+    DataExtractor &data, lldb::offset_t offset, const bool is_arm,
+    addr_t text_seg_base_addr, const FileSpec &file,
+    std::vector<llvm::StringRef> &nameSlices,
+    std::set<lldb::addr_t> &resolver_addresses,
+    std::vector<TrieEntryWithOffset> &reexports,
+    std::vector<TrieEntryWithOffset> &ext_symbols,
+    std::set<lldb::offset_t> &visited_nodes, unsigned depth = 0,
+    lldb::offset_t parent_offset = UINT64_MAX,
+    llvm::StringRef edge_label = {}) {
+  Log *log = GetLog(LLDBLog::Symbols);
+  auto log_rejection = [&](llvm::StringRef reason) {
+    std::string symbol_prefix;
+    for (llvm::StringRef slice : nameSlices)
+      symbol_prefix.append(slice.data(), slice.size());
+    LLDB_LOG(log,
+             "Rejecting Mach-O export trie: file={0}, trie_size={1}, "
+             "node_offset={2}, parent_offset={3}, depth={4}, edge='{5}', "
+             "symbol_prefix='{6}', reason={7}",
+             file.GetPath(), data.GetByteSize(), offset, parent_offset, depth,
+             edge_label, symbol_prefix, reason);
+  };
+
+  // A valid export trie is a tree: every node has exactly one parent.
+  // Reject repeated offsets to avoid cycles and shared-node recursion.
+  if (!data.ValidOffset(offset)) {
+    log_rejection("node offset is outside the trie buffer");
+    return false;
+  }
+  if (depth > 256) {
+    log_rejection("maximum export-trie recursion depth (256) exceeded");
+    return false;
+  }
+  if (!visited_nodes.insert(offset).second) {
+    log_rejection("node offset was visited more than once (cycle or shared node)");
+    return false;
+  }
 
   // Terminal node -- end of a branch, possibly add this to
   // the symbol table or resolver table.
@@ -2196,18 +2225,26 @@ static bool ParseTrieEntries(DataExtractor &data, lldb::offset_t offset,
 
   const uint8_t childrenCount = data.GetU8(&children_offset);
   for (uint8_t i = 0; i < childrenCount; ++i) {
+    const lldb::offset_t edge_offset = children_offset;
     const char *cstr = data.GetCStr(&children_offset);
-    if (cstr)
-      nameSlices.push_back(llvm::StringRef(cstr));
-    else
+    if (!cstr) {
+      log_rejection("child edge string is not NUL-terminated within the trie buffer");
       return false; // Corrupt data
-    lldb::offset_t childNodeOffset = data.GetULEB128(&children_offset);
-    if (childNodeOffset) {
-      if (!ParseTrieEntries(data, childNodeOffset, is_arm, text_seg_base_addr,
-                            nameSlices, resolver_addresses, reexports,
-                            ext_symbols)) {
-        return false;
-      }
+    }
+    const llvm::StringRef child_edge(cstr);
+    nameSlices.push_back(child_edge);
+    const lldb::offset_t childNodeOffset = data.GetULEB128(&children_offset);
+    if (!ParseTrieEntries(data, childNodeOffset, is_arm, text_seg_base_addr,
+                          file, nameSlices, resolver_addresses, reexports,
+                          ext_symbols, visited_nodes, depth + 1, offset,
+                          child_edge)) {
+      LLDB_LOG(log,
+               "Export trie parent context: file={0}, parent_offset={1}, "
+               "edge_offset={2}, edge='{3}', child_offset={4}, depth={5}",
+               file.GetPath(), offset, edge_offset, child_edge, childNodeOffset,
+               depth + 1);
+      nameSlices.pop_back();
+      return false;
     }
     nameSlices.pop_back();
   }
@@ -2760,9 +2797,19 @@ void ObjectFileMachO::ParseSymtab(Symtab &symtab) {
     if (text_segment_sp)
       text_segment_file_addr = text_segment_sp->GetFileAddress();
     std::vector<llvm::StringRef> nameSlices;
-    ParseTrieEntries(dyld_trie_data, 0, is_arm, text_segment_file_addr,
-                     nameSlices, resolver_addresses, reexport_trie_entries,
-                     external_sym_trie_entries);
+    std::set<lldb::offset_t> visited_trie_nodes;
+    LLDB_LOG(log,
+             "Parsing Mach-O export trie: file={0}, uuid={1}, trie_size={2}, "
+             "text_segment_base={3}",
+             file.GetPath(), GetUUID().GetAsString(), dyld_trie_data.GetByteSize(),
+             text_segment_file_addr);
+    if (!ParseTrieEntries(dyld_trie_data, 0, is_arm, text_segment_file_addr,
+                          file, nameSlices, resolver_addresses,
+                          reexport_trie_entries, external_sym_trie_entries,
+                          visited_trie_nodes)) {
+      LLDB_LOG(log, "Mach-O export trie parsing failed for {0}",
+               file.GetPath());
+    }
   }
 
   typedef std::set<ConstString> IndirectSymbols;
