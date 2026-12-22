@@ -2216,7 +2216,14 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc) {
   StmtResult ForRangeStmt;
   StmtResult ForEachStmt;
 
-  ParseScope ElementsScope(this, ForRangeInfo.ExpansionStmt ? Scope::TemplateParamScope : 0);
+  // The body of an expansion statement is a template, but its header is not: a
+  // lambda in the range expression must not be treated as dependent. So only
+  // mark the scope once the header is parsed. Do not push a new scope for this;
+  // the body has to stay a direct child of the control scope for
+  // redeclarations of the loop variable to be diagnosed.
+  if (ForRangeInfo.ExpansionStmt)
+    getCurScope()->setFlags(getCurScope()->getFlags() |
+                            Scope::TemplateParamScope);
 
   if (ForRangeInfo.ParsedForRangeDecl()) {
     if (ForRangeInfo.ExpansionStmt)
@@ -2286,7 +2293,6 @@ StmtResult Parser::ParseForStatement(SourceLocation *TrailingElseLoc) {
   InnerScope.Exit();
   getActions().OpenACC().ActOnForStmtEnd(ForLoc, Body);
 
-  ElementsScope.Exit();
   // Leave the for-scope.
   ForScope.Exit();
 

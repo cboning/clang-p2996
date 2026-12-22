@@ -2636,7 +2636,7 @@ void ASTWriter::WriteDeclAbbrevs() {
   // RecordDecl
   Abv->Add(BitCodeAbbrevOp(
       BitCodeAbbrevOp::Fixed,
-      14)); // Packed Record Decl Bits: FlexibleArrayMember,
+      15)); // Packed Record Decl Bits: FlexibleArrayMember,
             // AnonymousStructUnion, hasObjectMember, hasVolatileMember,
             // isNonTrivialToPrimitiveDefaultInitialize,
             // isNonTrivialToPrimitiveCopy, isNonTrivialToPrimitiveDestroy,
@@ -2644,7 +2644,7 @@ void ASTWriter::WriteDeclAbbrevs() {
             // hasNonTrivialToPrimitiveDestructCUnion,
             // hasNonTrivialToPrimitiveCopyCUnion,
             // hasUninitializedExplicitInitFields, isParamDestroyedInCallee,
-            // getArgPassingRestrictions
+            // isConstevalOnly, getArgPassingRestrictions
   // ODRHash
   Abv->Add(BitCodeAbbrevOp(BitCodeAbbrevOp::Fixed, 26));
 

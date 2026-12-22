@@ -4808,6 +4808,7 @@ void ASTDeclReader::UpdateDecl(Decl *D) {
           OldDD && (OldDD->Definition != RD ||
                     !Reader.PendingFakeDefinitionData.count(OldDD));
       RD->setParamDestroyedInCallee(Record.readInt());
+      RD->setIsConstevalOnly(Record.readInt());
       RD->setArgPassingRestrictions(
           static_cast<RecordArgPassingKind>(Record.readInt()));
       ReadCXXRecordDefinition(RD, /*Update*/true);

@@ -1463,8 +1463,11 @@ ExprResult Parser::ParseLambdaExpressionAfterIntroducer(
 
     addStaticToLambdaDeclSpecifier(*this, StaticLoc, DS);
     addConstexprToLambdaDeclSpecifier(*this, ConstexprLoc, DS);
-    addConstevalToLambdaDeclSpecifier(*this, ConstevalLoc, DS);
   }
+
+  // 'consteval' may come from the lambda specifiers, or from the caller when
+  // parsing a consteval block, which has neither parentheses nor specifiers.
+  addConstevalToLambdaDeclSpecifier(*this, ConstevalLoc, DS);
 
   Actions.ActOnLambdaClosureParameters(getCurScope(), ParamInfo);
 

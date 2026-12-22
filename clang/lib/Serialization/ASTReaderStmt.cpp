@@ -645,6 +645,8 @@ void ASTStmtReader::VisitCXXExpansionInitListExpr(CXXExpansionInitListExpr *E) {
   for (size_t k = 0; k < E->NumSubExprs; ++k)
     SubExprs[k] = Record.readExpr();
   E->SubExprs = SubExprs;
+  E->ContainsPack = llvm::any_of(
+      E->getSubExprs(), [](const Expr *E) { return isa<PackExpansionExpr>(E); });
 }
 
 void ASTStmtReader::VisitDependentCoawaitExpr(DependentCoawaitExpr *E) {

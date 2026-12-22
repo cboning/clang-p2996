@@ -18,7 +18,7 @@
 // RUN: %{cxx} %{flags} %{compile_flags} -freflection-latest --precompile %t/Model.cppm -o %t/Model.pcm
 // RUN: %{cxx} %{flags} %{compile_flags} -freflection-latest -fmodule-file=std=%t/std.pcm -fmodule-file=Model=%t/Model.pcm %t/std.pcm %t/Model.pcm --precompile %t/Commands.cppm -o %t/Commands.pcm
 // RUN: %{cxx} %{flags} %{compile_flags} %{link_flags} -freflection-latest -fmodule-file=std=%t/std.pcm -fmodule-file=Model=%t/Model.pcm -fmodule-file=Commands=%t/Commands.pcm %t/std.pcm %t/Model.pcm %t/Commands.pcm %t/consumer.cpp %t/main.cpp -o %t/a.out
-// RUN: %t/a.out
+// RUN: %{exec} %t/a.out
 
 //--- Model.cppm
 export module Model;

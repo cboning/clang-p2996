@@ -24,7 +24,7 @@
 // RUN: %{cxx} %{flags} %{compile_flags} -freflection-latest -fmodule-file=std=%t/std.pcm -fmodule-file=Serializer=%t/Serializer.pcm -fmodule-file=Tags=%t/Tags.pcm -fmodule-file=Types=%t/Types.pcm -c %t/Commands.cppm -o %t/Commands.o
 // RUN: %{cxx} %{flags} %{compile_flags} -freflection-latest -fmodule-file=std=%t/std.pcm -fmodule-file=Serializer=%t/Serializer.pcm -fmodule-file=Commands=%t/Commands.pcm -fmodule-file=Tags=%t/Tags.pcm -fmodule-file=Types=%t/Types.pcm -c %t/main.cpp -o %t/main.o
 // RUN: %{cxx} %{flags} %{link_flags} %t/Commands.o %t/main.o -o %t/a.out
-// RUN: %t/a.out
+// RUN: %{exec} %t/a.out
 
 //--- Tags.cppm
 export module Tags;
